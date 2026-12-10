@@ -44,6 +44,9 @@ class ProductKeywordsDialog(QtWidgets.QDialog):
             QtWidgets.QDialogButtonBox.StandardButton.Save | QtWidgets.QDialogButtonBox.StandardButton.Cancel,
             parent=self,
         )
+        # 표준 버튼은 시스템 언어와 무관하게 영어(Save/Cancel)로 나오므로 한국어로 맞춥니다.
+        self.button_box.button(QtWidgets.QDialogButtonBox.StandardButton.Save).setText("저장")
+        self.button_box.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText("취소")
         self.button_box.accepted.connect(self.accept)
         self.button_box.rejected.connect(self.reject)
         layout.addWidget(self.button_box)
