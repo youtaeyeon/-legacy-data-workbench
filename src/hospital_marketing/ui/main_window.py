@@ -34,6 +34,7 @@ from ..version import APP_VERSION
 from ..workflow import ImportWorkflow, WorkflowProgress
 from .settings_dialog import SettingsDialog
 from .product_keywords_dialog import ProductKeywordsDialog
+from .hospital_channel_search_dialog import HospitalChannelSearchDialog
 
 
 logger = get_logger("ui")
@@ -211,6 +212,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.paths_group.installEventFilter(self)
         layout.addWidget(self.paths_group)
 
+        self.hospital_research_group = QtWidgets.QGroupBox("병원 온라인 조사")
+        research_layout = QtWidgets.QHBoxLayout(self.hospital_research_group)
+        self.hospital_name_label = QtWidgets.QLabel("병원명")
+        self.hospital_name_edit = QtWidgets.QLineEdit()
+        self.hospital_name_edit.setObjectName("hospital_name_edit")
+        self.hospital_name_edit.setAccessibleName("탐색할 병원명")
+        self.hospital_name_edit.setPlaceholderText("공식 홈페이지·SNS를 찾을 병원명")
+        self.hospital_name_label.setBuddy(self.hospital_name_edit)
+        self.hospital_discovery_button = QtWidgets.QPushButton("공식 홈페이지·SNS 탐색")
+        self.hospital_discovery_button.setObjectName("hospital_discovery_button")
+        self.hospital_discovery_button.clicked.connect(self._open_hospital_discovery)
+        research_layout.addWidget(self.hospital_name_label)
+        research_layout.addWidget(self.hospital_name_edit, 1)
+        research_layout.addWidget(self.hospital_discovery_button)
+        layout.addWidget(self.hospital_research_group)
+
         self.extensions_group = QtWidgets.QGroupBox("읽을 파일 확장자")
         extension_layout = QtWidgets.QGridLayout(self.extensions_group)
         extension_layout.setHorizontalSpacing(18)
@@ -286,6 +303,37 @@ class MainWindow(QtWidgets.QMainWindow):
         selected = QtWidgets.QFileDialog.getExistingDirectory(self, "Target 폴더 선택", current)
         if selected:
             self.target_path_edit.setText(selected)
+
+    @staticmethod
+    def _hospital_discovery_provider(settings: AppSettings):
+        from ..ai.adapters.local_cli_provider import LocalCLIProvider
+        from ..ai.mock import MockProvider
+
+        if settings.mock_mode or settings.provider_id == "mock":
+            return MockProvider()
+        if settings.provider_id == "local-cli" and settings.model_id.strip().casefold() == "claude":
+            return LocalCLIProvider("claude")
+        return None
+
+    def _open_hospital_discovery(self) -> None:
+        hospital_name = self.hospital_name_edit.text().strip()
+        if not hospital_name:
+            self.status_label.setText("탐색할 병원명을 입력해 주세요.")
+            self.hospital_name_edit.setFocus()
+            return
+        provider = self._hospital_discovery_provider(self.settings_store.load())
+        if provider is None:
+            message = "공식 홈페이지·SNS 탐색은 구독 연동 Claude CLI에서만 지원합니다. AI 설정에서 Claude CLI를 선택해 주세요."
+            self.status_label.setText(message)
+            QtWidgets.QMessageBox.information(self, "온라인 조사 미지원", message)
+            return
+        dialog = HospitalChannelSearchDialog(provider, hospital_name, parent=self)
+        dialog.start_search()
+        dialog.exec()
+        if dialog.candidates:
+            self.status_label.setText(
+                f"{hospital_name} 온라인 조사 완료 · 공식 홈페이지·SNS 후보 {len(dialog.candidates)}개를 확인하세요."
+            )
 
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
         if watched is self.paths_group and event.type() in (

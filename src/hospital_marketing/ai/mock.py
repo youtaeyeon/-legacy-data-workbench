@@ -1,3 +1,4 @@
+import json
 from collections.abc import Sequence
 
 from ..domain import ContentItem, Hospital
@@ -7,6 +8,33 @@ from ..settings import DEFAULT_PRODUCTS
 
 class MockProvider:
     """Deterministic offline provider for fictional assignment data."""
+
+    def discover_channels(self, hospital: Hospital) -> str:
+        return json.dumps({
+            "channels": [
+                {
+                    "platform": "홈페이지",
+                    "channel_name": f"{hospital.hospital_name} 공식 홈페이지",
+                    "url": "https://mock-hospital.example.test",
+                    "evidence": "가상 목업 병원 공식 홈페이지",
+                    "confidence": 0.95,
+                },
+                {
+                    "platform": "인스타그램",
+                    "channel_name": f"{hospital.hospital_name} 공식 인스타그램",
+                    "url": "https://instagram.com/mock-hospital",
+                    "evidence": "가상 목업 병원 공식 SNS",
+                    "confidence": 0.9,
+                },
+                {
+                    "platform": "유튜브",
+                    "channel_name": f"{hospital.hospital_name} 공식 유튜브",
+                    "url": "https://youtube.com/@mock-hospital",
+                    "evidence": "가상 목업 병원 공식 SNS",
+                    "confidence": 0.85,
+                },
+            ],
+        }, ensure_ascii=False)
 
     def classify_content(self, item: ContentItem, products: Sequence[str] = DEFAULT_PRODUCTS) -> RelevanceResult:
         for product in sorted(products, key=len, reverse=True):
