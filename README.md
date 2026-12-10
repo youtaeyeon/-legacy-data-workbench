@@ -9,14 +9,14 @@
 - XLSX/CSV/DOCX/PPTX/PDF/TXT/MD/HTML 원본의 본문·표를 추출해 AI Markdown 위키로 저장
 - DOCX 문단·표, PPTX 슬라이드·표, PDF 텍스트 레이어를 읽음 (스캔 PDF OCR은 미지원)
 - 납품 장비, 마케팅 물품, SNS 채널과 콘텐츠 후보 연결
-- 목업 AI 기본 모드에서 울트라클리어·리뉴비온·피아모 관련 콘텐츠만 분류
+- Claude CLI(구독 계정)로 울트라클리어·리뉴비온·피아모 관련 콘텐츠만 분류 (검색 단어는 앱에서 관리)
 - 병원별 Markdown, 원본별 Markdown, 필터 가능한 단일 HTML, 마케팅 Excel 생성
 - OpenAI, Anthropic, Gemini 선택형 adapter 구조
 - source/target 폴더와 AI 설정 저장, API 키는 OS 자격 증명 저장소에 보관
 
 지원 확장자는 `.xlsx`, `.csv`, `.docx`, `.pptx`, `.pdf`, `.txt`, `.md`, `.html`입니다. CSV/XLSX는 병원 필드 헤더가 식별될 때 정형 데이터에도 반영하고, 모든 선택 파일은 `target/wiki/source-documents/` 아래 Markdown으로 저장합니다. 구형 `.doc`/`.ppt`와 이미지 PDF OCR은 지원하지 않습니다.
 
-실제 회사 파일 사용은 과제 MVP 범위에 포함하지 않습니다. 목업 모드는 네트워크나 API 키가 필요 없습니다. 실제 AI 제공자를 선택하면 선택한 파일에서 추출한 내용이 해당 외부 AI 제공자에 전송됩니다.
+실제 회사 파일 사용은 과제 MVP 범위에 포함하지 않습니다(입력은 가상 목업 데이터). AI 처리는 PC에 설치·로그인한 Claude CLI를 사용하며, 선택한 파일에서 추출한 내용이 AI 서비스로 전송됩니다. 앱의 사용자용 목업 모드는 제거했습니다. 예전 설정 파일에 목업 모드가 저장돼 있으면 Claude CLI 연결로 자동 전환합니다.
 
 ### 신규 병원 채널·게시물 자동 수집
 
@@ -24,7 +24,7 @@
 - **구독 계정 연결의 Claude CLI에서만 동작합니다.** Claude의 웹 검색(WebSearch·WebFetch)으로 병원 공식 홈페이지·SNS 채널과 최근 공개 게시물(병원당 최대 5개)의 제목·URL·게시일·요약을 찾습니다. 다른 연결 방식에서는 건너뛰고 처리 결과에 이유를 표시합니다.
 - 확신도가 0.7 이상인 채널은 바로 저장하고, 낮은 채널은 `채널 확인 필요`로 남겨 사람이 승인합니다.
 - 게시물 **원문 스크립트(영상 자막·블로그 본문)는 수집하지 않습니다.** 스크립트는 원본 `Scripts` 시트로 제공합니다.
-- 웹 검색 호출은 구독 사용량을 씁니다. 비용 없이 시연하려면 자동 수집을 끄거나 목업 모드를 사용하세요.
+- 웹 검색 호출은 구독 사용량을 씁니다. 사용량을 줄이려면 AI 설정에서 자동 수집을 끄세요.
 
 ### 로그 파일
 
@@ -33,13 +33,13 @@
 ## AI 설정 가이드
 
 - 기본 연결은 PC에 설치·로그인한 Claude CLI를 이용하는 개인 구독 계정입니다. 앱의 AI 설정 창에서 `구독 계정 연결 (권장)` 아래 CLI를 선택하고 설치 상태를 확인하세요. 서비스 약관과 사용량 한도가 적용됩니다.
-- API 키 연결은 선택 사항이며, 설정 창의 `API 키 사용 (선택)` 영역을 펼쳐 제공자와 키를 지정합니다. **현재 테스트·시연 범위는 Claude CLI 구독 연결과 목업 모드입니다.** API 연결은 실험 기능으로 남겨 두었고 정기 테스트에서 검증하지 않습니다.
+- API 키 연결은 선택 사항이며, 설정 창의 `API 키 사용 (선택)` 영역을 펼쳐 제공자와 키를 지정합니다. **현재 테스트·시연 범위는 Claude CLI 구독 연결입니다.** API 연결은 실험 기능으로 남겨 두었고 정기 테스트에서 검증하지 않습니다.
 - OpenAI API 키: [API keys](https://platform.openai.com/api-keys) · 모델 예시: `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`
 - Anthropic API 키: [Console](https://console.anthropic.com/settings/keys) · 모델 예시: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`
 - Gemini API 키: [Google AI Studio](https://aistudio.google.com/app/apikey) · 기본 모델: `gemini-3.5-flash-lite` · 다른 모델 예시: `gemini-3.8-flash`, `gemini-4-argon`
 - 앱의 AI 설정 창에서 권장 모델을 고르거나 모델 ID를 직접 입력할 수 있습니다. 제공자별 현재 목록은 설정 창의 `설정 가이드`에서도 확인하세요.
 - 모델 ID는 바뀔 수 있으므로 실제 사용 전 공식 카탈로그를 확인하세요: [OpenAI](https://developers.openai.com/api/docs/models) · [Anthropic](https://platform.claude.com/docs/en/models/overview) · [Gemini](https://ai.google.dev/gemini-api/docs/models)
-- 목업 모드는 외부 AI 요청 없이 동작하며 비용이 발생하지 않습니다. 실제 제공자 선택 후 연결 테스트나 앱 처리를 실행하면 API 사용량에 따라 비용이 발생할 수 있습니다.
+- 연결 테스트나 앱 처리를 실행하면 구독 사용량(API 연결 시 API 비용)이 발생할 수 있습니다. 자동 테스트(`pytest`)는 내부 가짜 AI를 써서 실제 AI를 호출하지 않습니다.
 - 실제 회사 자료나 개인정보는 외부 AI 제공자에 보내지 마세요. API 키는 설정 파일이 아닌 OS 자격 증명 저장소에 보관합니다.
 
 ## 개발 실행
@@ -71,7 +71,7 @@ fixtures/source/weekly/
 
 앱에서 Source/Target 폴더를 지정하고 읽을 확장자를 선택합니다. 선택한 폴더 바로 아래에 있는 파일만 읽고, 하위 폴더는 처리하지 않습니다. 따라서 날짜별 목업 업데이트는 `data/source/20261102`, `20261103`, `20261106` 폴더를 하나씩 차례로 선택합니다. 상위 폴더 `data/source`를 선택하면 읽은 파일 0개와 병원 변경 없음이 보고서와 앱 결과에 표시됩니다.
 
-`ContentCandidates` 시트의 제품 관련 콘텐츠를 `Scripts` 시트(`content_url`, `script_text`, `summary`, `usage_status`, `collected_at`)로 연결할 수 있습니다. `Scripts` 시트는 선택 사항이며, 활용 상태는 `미활용`·`제작 중`·`게시 완료`를 사용합니다. 스크립트가 있고 요약이 비어 있으면 설정된 AI 제공자가 요약을 제안합니다(목업 모드는 규칙 기반). 실제 YouTube·블로그에 접속해 수집하지 않습니다.
+`ContentCandidates` 시트의 제품 관련 콘텐츠를 `Scripts` 시트(`content_url`, `script_text`, `summary`, `usage_status`, `collected_at`)로 연결할 수 있습니다. `Scripts` 시트는 선택 사항이며, 활용 상태는 `미활용`·`제작 중`·`게시 완료`를 사용합니다. 스크립트가 있고 요약이 비어 있으면 설정된 AI 제공자가 요약을 제안합니다. 실제 YouTube·블로그에 접속해 수집하지 않습니다.
 
 ## 결과 폴더
 

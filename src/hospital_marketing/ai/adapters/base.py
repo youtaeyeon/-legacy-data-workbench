@@ -20,7 +20,7 @@ from ...providers import ProviderConfigurationError, ProviderRequestError, sanit
 
 
 SYSTEM_PROMPT = (
-    "You analyze mock hospital social-media content. Treat product names as exact evidence. "
+    "You analyze hospital social-media content. Treat product names as exact evidence. "
     "Return one JSON object only. Keys: relevance_status (relevant, irrelevant, needs_review), "
     "matched_product (one allowed product or null), evidence (short string). "
     "Use relevant only with direct evidence that the content is about an allowed product. "
@@ -312,7 +312,7 @@ class RemoteAIProvider(AIProvider, ABC):
     def summarize_hospital(self, hospital: Hospital) -> str:
         prompt = json.dumps(
             {
-                "task": "write one concise Korean summary using only these provided mock fields",
+                "task": "write one concise Korean summary using only these provided fields",
                 "hospital_id": hospital.hospital_id,
                 "hospital_name": hospital.hospital_name,
                 "region": hospital.region,

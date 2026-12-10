@@ -226,7 +226,7 @@ class LocalCLIProvider(AIProvider):
 
     def summarize_hospital(self, hospital: Hospital) -> str:
         return self._complete(json.dumps({
-            "task": "write one concise Korean summary using only these provided mock fields",
+            "task": "write one concise Korean summary using only these provided fields",
             "hospital_id": hospital.hospital_id,
             "hospital_name": hospital.hospital_name,
             "region": hospital.region,

@@ -185,6 +185,11 @@ class _ConnectionTestWorker(QtCore.QRunnable):
             self.signals.finished.emit(True, "연결 성공: 선택한 제공자와 모델을 사용할 수 있습니다.", [])
 
 
+LOCAL_CLI_MESSAGE = (
+    "구독 계정 연결 · 본인 PC에 설치·로그인한 CLI를 사용합니다. 각 서비스 약관과 사용량 한도가 적용됩니다. API 키는 사용하지 않습니다."
+)
+
+
 class _CLIStatusSignals(QtCore.QObject):
     finished = QtCore.Signal(object, object)
 
@@ -248,18 +253,21 @@ class SettingsDialog(QtWidgets.QDialog):
         self.connection_mode_group = QtWidgets.QButtonGroup(self)
         self.subscription_radio = QtWidgets.QRadioButton("구독 계정 연결 (권장)")
         self.api_radio = QtWidgets.QRadioButton("API 키 사용 (선택)")
-        self.mock_radio = QtWidgets.QRadioButton("과제 테스트(목업)")
         for radio, mode in (
             (self.subscription_radio, "local-cli"),
             (self.api_radio, "api"),
-            (self.mock_radio, "mock"),
         ):
             self.connection_mode_group.addButton(radio)
             radio.setProperty("connection_mode", mode)
             mode_row.addWidget(radio)
         layout.addLayout(mode_row)
-        initial_mode = "local-cli" if settings.provider_id == "local-cli" else "mock" if settings.provider_id == "mock" else "api"
-        initial_radio = {"local-cli": self.subscription_radio, "api": self.api_radio, "mock": self.mock_radio}[initial_mode]
+        # 내부 테스트용 가짜 제공자(mock)는 사용자에게 보여 주지 않습니다.
+        available_providers = [provider for provider in provider_registry.available() if provider != "mock"]
+        initial_provider = settings.provider_id if settings.provider_id in ("openai", "anthropic", "gemini") else "local-cli"
+        if available_providers and initial_provider not in available_providers:
+            initial_provider = available_providers[0]
+        initial_mode = "local-cli" if initial_provider == "local-cli" else "api"
+        initial_radio = {"local-cli": self.subscription_radio, "api": self.api_radio}[initial_mode]
         initial_radio.setChecked(True)
 
         form = QtWidgets.QFormLayout()
@@ -270,11 +278,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.model_combo.setEditable(True)
         self.model_combo.currentTextChanged.connect(self._update_cli_status_label)
         self.model_combo.activated.connect(self._on_cli_selected)
-        self.model_edit = self.model_combo.lineEdit()
-        if self.model_edit is not None:
-            self.model_edit.setObjectName("model_edit")
-            self.model_edit.setPlaceholderText("권장 모델을 고르거나 모델 ID를 입력하세요")
-        self._populate_model_choices(settings.provider_id, settings.model_id, preserve_custom=True)
+        self._populate_model_choices(
+            initial_provider,
+            settings.model_id if initial_provider == settings.provider_id else "",
+            preserve_custom=True,
+        )
         self.cli_install_status_label = QtWidgets.QLabel("CLI 설치 상태를 확인해 주세요.")
         self.cli_install_status_label.setObjectName("cli_install_status_label")
         self.cli_install_status_label.setWordWrap(True)
@@ -286,8 +294,8 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow(self.cli_node_status_title, self.cli_node_status_label)
 
         self.provider_combo = QtWidgets.QComboBox()
-        self.provider_combo.addItems(provider_registry.available())
-        self.provider_combo.setCurrentText(settings.provider_id)
+        self.provider_combo.addItems(available_providers)
+        self.provider_combo.setCurrentText(initial_provider)
         self.provider_combo.setObjectName("provider_combo")
         self.provider_combo.currentTextChanged.connect(self._provider_changed)
         self.provider_combo.hide()
@@ -309,7 +317,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self._api_form = api_form
         self.api_provider_combo = QtWidgets.QComboBox()
         self.api_provider_combo.addItems(["openai", "anthropic", "gemini"])
-        self.api_provider_combo.setCurrentText(settings.provider_id if settings.provider_id in ("openai", "anthropic", "gemini") else "openai")
+        self.api_provider_combo.setCurrentText(initial_provider if initial_mode == "api" else "openai")
         self.api_provider_combo.currentTextChanged.connect(self._select_api_provider)
         api_form.addRow("API 제공자", self.api_provider_combo)
         self.api_provider_label = QtWidgets.QLabel(f"선택된 API 제공자: {self.api_provider_combo.currentText()}")
@@ -325,26 +333,18 @@ class SettingsDialog(QtWidgets.QDialog):
         self.key_status_label.setObjectName("key_status_label")
         api_form.addRow("저장된 키", self.key_status_label)
         layout.addWidget(self.api_options_panel)
-        self.mock_message = QtWidgets.QLabel("목업 모드입니다. 외부 AI를 호출하지 않습니다.")
-        self.mock_message.setWordWrap(True)
-        layout.addWidget(self.mock_message)
         self.connection_mode_group.buttonClicked.connect(self._connection_mode_changed)
         if initial_mode == "api":
             self.provider_combo.setCurrentText(self.api_provider_combo.currentText())
-        self._set_local_cli_controls(settings.provider_id == "local-cli")
+        self._set_local_cli_controls(initial_mode == "local-cli")
 
-        self.mock_mode_checkbox = QtWidgets.QCheckBox("목업 모드 (외부 AI 호출 안 함)")
-        self.mock_mode_checkbox.setObjectName("mock_mode_checkbox")
-        self.mock_mode_checkbox.setChecked(settings.mock_mode)
-        if settings.provider_id == "local-cli":
-            self.mock_mode_checkbox.setChecked(False)
-            self.mock_mode_checkbox.setEnabled(False)
-        self.mock_mode_checkbox.hide()
         self.auto_collect_checkbox = QtWidgets.QCheckBox("신규 병원 채널·게시물 자동 수집")
         self.auto_collect_checkbox.setObjectName("auto_collect_hospital_channels_checkbox")
         self.auto_collect_checkbox.setChecked(settings.auto_collect_hospital_channels)
         layout.addWidget(self.auto_collect_checkbox)
-        self.message_label = QtWidgets.QLabel("API 키는 OS 자격 증명 저장소에 보관됩니다.")
+        self.message_label = QtWidgets.QLabel(
+            LOCAL_CLI_MESSAGE if initial_mode == "local-cli" else "API 키는 OS 자격 증명 저장소에 보관됩니다."
+        )
         self.message_label.setWordWrap(True)
         layout.addWidget(self.message_label)
 
@@ -438,18 +438,18 @@ class SettingsDialog(QtWidgets.QDialog):
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
         self.model_combo.addItems(models)
-        if provider_id == "mock":
-            selected_model = ""
-            self.model_combo.setEnabled(False)
+        self.model_combo.setEnabled(True)
+        if preserve_custom and model_id.strip():
+            selected_model = model_id.strip()
+        elif model_id in models:
+            selected_model = model_id
         else:
-            self.model_combo.setEnabled(True)
-            if preserve_custom and model_id.strip():
-                selected_model = model_id.strip()
-            elif model_id in models:
-                selected_model = model_id
-            else:
-                selected_model = models[0] if models else model_id.strip()
+            selected_model = models[0] if models else model_id.strip()
         self.model_combo.setEditable(not is_local_cli)
+        if self.model_edit is not None:
+            # 편집 가능으로 바뀔 때마다 Qt가 입력칸을 새로 만들므로 안내 문구도 다시 붙입니다.
+            self.model_edit.setObjectName("model_edit")
+            self.model_edit.setPlaceholderText("권장 모델을 고르거나 모델 ID를 입력하세요")
         if is_local_cli and selected_model in models:
             self.model_combo.setCurrentIndex(self.model_combo.findText(selected_model))
         else:
@@ -466,11 +466,14 @@ class SettingsDialog(QtWidgets.QDialog):
             ):
                 control.setVisible(is_local_cli)
         if hasattr(self, "message_label") and is_local_cli:
-            self.message_label.setText(
-                "구독 계정 연결 · 본인 PC에 설치·로그인한 CLI를 사용합니다. 각 서비스 약관과 사용량 한도가 적용됩니다. API 키는 사용하지 않습니다."
-            )
+            self.message_label.setText(LOCAL_CLI_MESSAGE)
         if hasattr(self, "key_status_label"):
             self.key_status_label.setText("사용 안 함" if is_local_cli else "")
+
+    @property
+    def model_edit(self) -> QtWidgets.QLineEdit | None:
+        """현재 모델 입력칸. 구독 CLI 선택 중(편집 불가)에는 None입니다."""
+        return self.model_combo.lineEdit()
 
     def _set_local_cli_controls(self, is_local_cli: bool) -> None:
         for name in ("api_key_edit", "clear_key_button"):
@@ -488,9 +491,6 @@ class SettingsDialog(QtWidgets.QDialog):
         )
         if provider_id != "local-cli" and "구독 계정 연결" in self.message_label.text():
             self.message_label.setText("API 키는 OS 자격 증명 저장소에 보관됩니다.")
-        self.mock_mode_checkbox.setEnabled(provider_id != "local-cli")
-        if provider_id == "local-cli":
-            self.mock_mode_checkbox.setChecked(False)
         self._refresh_key_status()
         if provider_id == "local-cli":
             self._refresh_cli_status()
@@ -504,14 +504,11 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def _connection_mode_changed(self, radio) -> None:
         mode = radio.property("connection_mode")
-        provider_id = mode if mode in ("local-cli", "mock") else self.api_provider_combo.currentText()
+        provider_id = "local-cli" if mode == "local-cli" else self.api_provider_combo.currentText()
         if self.provider_combo.currentText() != provider_id:
             self.provider_combo.setCurrentText(provider_id)
-        self.mock_mode_checkbox.setEnabled(mode == "mock")
-        self.mock_mode_checkbox.setChecked(mode == "mock")
         self.subscription_panel.setVisible(mode == "local-cli")
         self.api_options_panel.setVisible(mode == "api")
-        self.mock_message.setVisible(mode == "mock")
         self.check_cli_install_button.setVisible(mode == "local-cli")
         self.install_cli_button.setVisible(
             mode == "local-cli"
@@ -690,8 +687,8 @@ class SettingsDialog(QtWidgets.QDialog):
             "• OpenAI: https://developers.openai.com/api/docs/models\n"
             "• Anthropic: https://platform.claude.com/docs/en/models/overview\n"
             "• Gemini: https://ai.google.dev/gemini-api/docs/models\n\n"
-            "목업 모드는 외부 AI를 호출하지 않으며 비용이 들지 않습니다. 실제 제공자를 사용하면 "
-            "선택한 파일의 내용이 외부로 전송되고 사용량에 따라 비용이 발생할 수 있습니다. "
+            "AI 처리를 실행하면 "
+            "선택한 파일의 내용이 선택한 AI 서비스로 전송되고 사용량에 따라 비용이 발생할 수 있습니다. "
             "실제 회사 자료나 개인정보는 외부 AI에 보내지 마세요.",
         )
 
@@ -700,12 +697,6 @@ class SettingsDialog(QtWidgets.QDialog):
             return
         provider_id = self.provider_combo.currentText()
         if not self._require_cli_installed():
-            return
-        if provider_id == "mock":
-            message = "목업 모드는 외부 AI API에 연결하지 않습니다. 실제 연결을 테스트하려면 제공자를 선택하세요."
-            self.message_label.setText(message)
-            self.connection_status_label.setText(message)
-            QtWidgets.QMessageBox.information(self, "목업 모드", message)
             return
 
         model_id = self.model_combo.currentText().strip()
@@ -765,7 +756,6 @@ class SettingsDialog(QtWidgets.QDialog):
             self.provider_combo,
             self.model_combo,
             self.api_key_edit,
-            self.mock_mode_checkbox,
             self.clear_key_button,
         ):
             control.setEnabled(not running)
@@ -955,7 +945,7 @@ class SettingsDialog(QtWidgets.QDialog):
                 current,
                 provider_id=provider_id,
                 model_id=model_id,
-                mock_mode=self.mock_mode_checkbox.isChecked(),
+                mock_mode=False,
                 auto_collect_hospital_channels=self.auto_collect_checkbox.isChecked(),
             ))
         except (CredentialStoreError, ValueError) as exc:

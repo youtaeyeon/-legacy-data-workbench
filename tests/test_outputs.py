@@ -261,7 +261,7 @@ def test_dashboard_keeps_mock_label_and_formats_visible_dates(tmp_path):
     manifest = generate_outputs(repository, tmp_path / "target", MockProvider())
 
     html = manifest.dashboard.read_text(encoding="utf-8")
-    assert "MOCK DATA · MARKETING WIKI" in html
+    assert "MARKETING WIKI" in html and "MOCK DATA" not in html
     assert "contract_date" in (manifest.dashboard.parent / "data.js").read_text(encoding="utf-8")
     assert "published_at" in html
     repository.close()
