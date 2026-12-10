@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import inspect
+import logging
 from threading import Event
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -24,6 +25,7 @@ from ..documents.size_warnings import (
     format_large_source_file_list,
     format_large_source_file_prompt,
 )
+from ..diagnostics import get_logger, log_exception
 from ..settings import AppSettings, SettingsStore
 from ..outputs.dashboard import refresh_dashboard
 from ..repository import Repository
@@ -33,6 +35,8 @@ from ..workflow import ImportWorkflow, WorkflowProgress
 from .settings_dialog import SettingsDialog
 from .product_keywords_dialog import ProductKeywordsDialog
 
+
+logger = get_logger("ui")
 
 PATH_GUIDE_BUTTON_SIZE = 20
 PATH_GUIDE_BUTTON_RIGHT_MARGIN = 14
@@ -177,6 +181,8 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addWidget(self.source_label, 0, 0)
         self.source_path_edit = QtWidgets.QLineEdit(str(settings.source_dir or ""))
         self.source_path_edit.setObjectName("source_path_edit")
+        self.source_path_edit.setAccessibleName("Source · 원본 폴더")
+        self.source_label.setBuddy(self.source_path_edit)
         form.addWidget(self.source_path_edit, 0, 1)
         self.source_browse_button = QtWidgets.QPushButton("찾아보기")
         self.source_browse_button.clicked.connect(self._choose_source)
@@ -187,6 +193,8 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addWidget(self.target_label, 1, 0)
         self.target_path_edit = QtWidgets.QLineEdit(str(settings.target_dir or ""))
         self.target_path_edit.setObjectName("target_path_edit")
+        self.target_path_edit.setAccessibleName("Target · 결과 저장")
+        self.target_label.setBuddy(self.target_path_edit)
         form.addWidget(self.target_path_edit, 1, 1)
         self.target_browse_button = QtWidgets.QPushButton("찾아보기")
         self.target_browse_button.clicked.connect(self._choose_target)
@@ -547,12 +555,14 @@ class MainWindow(QtWidgets.QMainWindow):
         except (ProviderConfigurationError, ProviderRequestError) as exc:
             self._hide_import_progress()
             safe_message = sanitize_provider_error_message(str(exc))
+            logger.warning("AI 처리 실패 (%s): %s", updated.provider_id, safe_message)
             self.status_label.setText(f"AI 처리 실패: {safe_message} 목업 모드로 다시 실행할 수 있습니다.")
             if not updated.mock_mode:
                 self._record_ai_connection_check(updated, False)
             self.open_dashboard_button.setEnabled(False)
-        except Exception:
+        except Exception as exc:
             self._hide_import_progress()
+            log_exception(logger, logging.ERROR, "가져오기 처리 실패", exc)
             self.status_label.setText("처리에 실패했습니다. 입력 파일과 설정을 확인한 뒤 다시 시도해 주세요.")
             self.open_dashboard_button.setEnabled(False)
 

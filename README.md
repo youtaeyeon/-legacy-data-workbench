@@ -16,12 +16,24 @@
 
 지원 확장자는 `.xlsx`, `.csv`, `.docx`, `.pptx`, `.pdf`, `.txt`, `.md`, `.html`입니다. CSV/XLSX는 병원 필드 헤더가 식별될 때 정형 데이터에도 반영하고, 모든 선택 파일은 `target/wiki/source-documents/` 아래 Markdown으로 저장합니다. 구형 `.doc`/`.ppt`와 이미지 PDF OCR은 지원하지 않습니다.
 
-실제 웹 검색·SNS 수집과 실제 회사 파일 사용은 과제 MVP 범위에 포함하지 않습니다. 기본 목업 모드는 네트워크나 API 키가 필요 없습니다. 실제 AI 제공자를 선택하면 선택한 파일에서 추출한 내용이 해당 외부 AI 제공자에 전송됩니다.
+실제 회사 파일 사용은 과제 MVP 범위에 포함하지 않습니다. 목업 모드는 네트워크나 API 키가 필요 없습니다. 실제 AI 제공자를 선택하면 선택한 파일에서 추출한 내용이 해당 외부 AI 제공자에 전송됩니다.
+
+### 신규 병원 채널·게시물 자동 수집
+
+- AI 설정 창의 `신규 병원 채널·게시물 자동 수집`이 켜져 있으면(기본값), 가져오기 때 **새로 추가된 병원만** 대상으로 실행합니다.
+- **구독 계정 연결의 Claude CLI에서만 동작합니다.** Claude의 웹 검색(WebSearch·WebFetch)으로 병원 공식 홈페이지·SNS 채널과 최근 공개 게시물(병원당 최대 5개)의 제목·URL·게시일·요약을 찾습니다. 다른 연결 방식에서는 건너뛰고 처리 결과에 이유를 표시합니다.
+- 확신도가 0.7 이상인 채널은 바로 저장하고, 낮은 채널은 `채널 확인 필요`로 남겨 사람이 승인합니다.
+- 게시물 **원문 스크립트(영상 자막·블로그 본문)는 수집하지 않습니다.** 스크립트는 원본 `Scripts` 시트로 제공합니다.
+- 웹 검색 호출은 구독 사용량을 씁니다. 비용 없이 시연하려면 자동 수집을 끄거나 목업 모드를 사용하세요.
+
+### 로그 파일
+
+오류가 나면 `%APPDATA%\hospital-marketing-mvp\logs\`의 `app.log`(처리 실패·예외·Qt 경고)와 `crash.log`(비정상 종료 시 해당 스레드의 스택)를 확인하세요. `crash.log`의 `code 0x8001010d` 같은 COM 예외 기록은 Windows가 처리한 정상 동작일 수 있으니, 앱이 실제로 꺼졌을 때의 마지막 기록을 보세요. API 키와 원본 내용은 기록하지 않습니다.
 
 ## AI 설정 가이드
 
 - 기본 연결은 PC에 설치·로그인한 Claude CLI를 이용하는 개인 구독 계정입니다. 앱의 AI 설정 창에서 `구독 계정 연결 (권장)` 아래 CLI를 선택하고 설치 상태를 확인하세요. 서비스 약관과 사용량 한도가 적용됩니다.
-- API 키 연결은 선택 사항이며, 설정 창의 `API 키 사용 (선택)` 영역을 펼쳐 제공자와 키를 지정합니다.
+- API 키 연결은 선택 사항이며, 설정 창의 `API 키 사용 (선택)` 영역을 펼쳐 제공자와 키를 지정합니다. **현재 테스트·시연 범위는 Claude CLI 구독 연결과 목업 모드입니다.** API 연결은 실험 기능으로 남겨 두었고 정기 테스트에서 검증하지 않습니다.
 - OpenAI API 키: [API keys](https://platform.openai.com/api-keys) · 모델 예시: `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`
 - Anthropic API 키: [Console](https://console.anthropic.com/settings/keys) · 모델 예시: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`
 - Gemini API 키: [Google AI Studio](https://aistudio.google.com/app/apikey) · 기본 모델: `gemini-3.5-flash-lite` · 다른 모델 예시: `gemini-3.8-flash`, `gemini-4-argon`
