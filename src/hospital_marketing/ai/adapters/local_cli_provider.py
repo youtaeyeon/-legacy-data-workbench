@@ -288,9 +288,11 @@ class LocalCLIProvider(AIProvider):
                 "[{platform,title,url,published_at,summary,channel_url}]. Materials must not be filtered by product "
                 "name. Populate treatments, equipment_introduced, equipment_usage, care_methods, "
                 "consultation_methods, reservation_methods, and topics ONLY when directly supported by evidence "
-                "from the inspected public page or post, and include per-field evidence items with matching "
-                "category (treatments, equipment_introduced, equipment_usage, care_methods, consultation_methods, "
-                "reservation_methods, topics), valid source_url, and quote. Keep equipment introduction separate "
+                "from the inspected public page or post. Evidence is claim-level, not field-level: every evidence "
+                "item must include claim exactly matching one array value (or equipment_name for equipment_usage), "
+                "matching category (treatments, equipment_introduced, equipment_usage, care_methods, consultation_methods, "
+                "reservation_methods, topics), valid source_url, and quote. Never use operation/운영 as an alias "
+                "for multiple fields. Keep equipment introduction separate "
                 "from observed use frequency. Leave unsupported fields empty rather than guessing; return empty "
                 "arrays when uncertain. Record restricted platforms separately."
             ),
@@ -322,6 +324,7 @@ class LocalCLIProvider(AIProvider):
                     "topics": [],
                     "evidence": [{
                         "category": "treatments|equipment_introduced|equipment_usage|care_methods|consultation_methods|reservation_methods|topics",
+                        "claim": "exact array value or equipment_name",
                         "source_url": "",
                         "quote": "",
                         "start_seconds": None,
@@ -349,9 +352,11 @@ class LocalCLIProvider(AIProvider):
                 "consultation_methods, reservation_methods, topics, and evidence. "
                 "If only title, description, or subtitles are available, say so in analysis_scope. "
                 "If access is restricted, keep metadata-only details and mark access_restricted. "
-                "Every claim field needs matching evidence with category and valid source_url; "
+                "Every claim field needs a matching claim-level evidence item whose claim exactly equals the "
+                "array value (or equipment_name for equipment_usage), with category and valid source_url; "
                 "audio_visual and transcript video evidence must include start_seconds and end_seconds. "
-                "Keep equipment introduction separate from observed use frequency and leave unsupported fields empty."
+                "Never use operation/운영 as an alias for care, consultation, and reservation. Keep equipment "
+                "introduction separate from observed use frequency and leave unsupported fields empty."
             ),
             "video": {
                 "url": material.url,
@@ -374,6 +379,7 @@ class LocalCLIProvider(AIProvider):
                 "topics": [],
                 "evidence": [{
                     "category": "treatments|equipment_introduced|equipment_usage|care_methods|consultation_methods|reservation_methods|topics",
+                    "claim": "exact array value or equipment_name",
                     "source_url": material.url,
                     "start_seconds": 0,
                     "end_seconds": 0,

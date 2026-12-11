@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from datetime import date, datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -95,15 +96,15 @@ _FIELD_EVIDENCE_CATEGORIES: dict[str, frozenset[str]] = {
     }),
     "care_methods": frozenset({
         "care_method", "care_methods", "treatment_method", "treatment_methods",
-        "operation", "operations", "진료", "진료 방식", "운영",
+        "진료", "진료 방식",
     }),
     "consultation_methods": frozenset({
         "consultation_method", "consultation_methods", "consultation",
-        "operation", "operations", "상담", "상담 방식", "운영",
+        "상담", "상담 방식",
     }),
     "reservation_methods": frozenset({
         "reservation_method", "reservation_methods", "reservation", "booking", "booking_methods",
-        "operation", "operations", "예약", "예약 방식", "운영",
+        "예약", "예약 방식",
     }),
     "topics": frozenset({
         "topic", "topics", "content_topic", "content_topics", "주제", "콘텐츠 주제",
@@ -301,6 +302,110 @@ def has_verified_evidence(
     )
 
 
+def _claim_key(value: Any) -> str:
+    normalized = unicodedata.normalize("NFKC", _text(value)).casefold()
+    return "".join(character for character in normalized if character.isalnum())
+
+
+def _claim_value_key(value: Any) -> str:
+    if isinstance(value, EquipmentUsage):
+        return _claim_key(value.equipment_name)
+    return _claim_key(value)
+
+
+def _field_evidence(
+    evidence: tuple[AnalysisEvidence, ...] | list[AnalysisEvidence],
+    field_name: str,
+    *,
+    require_timestamp: bool = False,
+) -> tuple[AnalysisEvidence, ...]:
+    return tuple(
+        item
+        for item in evidence
+        if is_valid_evidence(item, require_timestamp=require_timestamp)
+        and _evidence_matches_field(item, field_name)
+    )
+
+
+def verified_claims(
+    values: tuple[str, ...] | list[str],
+    field_name: str,
+    evidence: tuple[AnalysisEvidence, ...] | list[AnalysisEvidence],
+    *,
+    require_timestamp: bool = False,
+) -> tuple[str, ...]:
+    """Return only values with a source mapped to that exact claim.
+
+    A category-only evidence item remains compatible with the old response shape
+    when the field contains exactly one value. Once a field contains multiple
+    values, the provider must supply ``evidence.claim`` for every value; a single
+    field-level source is never promoted to evidence for all values.
+    """
+
+    normalized_values = tuple(values)
+    if not normalized_values:
+        return ()
+    field_evidence = _field_evidence(evidence, field_name, require_timestamp=require_timestamp)
+    if not field_evidence:
+        return ()
+    explicit_claims = {
+        _claim_key(item.claim)
+        for item in field_evidence
+        if _claim_key(item.claim)
+    }
+    if explicit_claims:
+        return tuple(value for value in normalized_values if _claim_value_key(value) in explicit_claims)
+    return normalized_values if len(normalized_values) == 1 else ()
+
+
+def verified_equipment_usage(
+    values: tuple[EquipmentUsage, ...] | list[EquipmentUsage],
+    evidence: tuple[AnalysisEvidence, ...] | list[AnalysisEvidence],
+    *,
+    require_timestamp: bool = False,
+) -> tuple[EquipmentUsage, ...]:
+    """Return only equipment observations mapped to their equipment-name claim."""
+
+    normalized_values = tuple(values)
+    if not normalized_values:
+        return ()
+    field_evidence = _field_evidence(evidence, "equipment_usage", require_timestamp=require_timestamp)
+    if not field_evidence:
+        return ()
+    explicit_claims = {
+        _claim_key(item.claim)
+        for item in field_evidence
+        if _claim_key(item.claim)
+    }
+    if explicit_claims:
+        return tuple(
+            value for value in normalized_values if _claim_value_key(value) in explicit_claims
+        )
+    return normalized_values if len(normalized_values) == 1 else ()
+
+
+def verified_evidence_entries(
+    evidence: tuple[AnalysisEvidence, ...] | list[AnalysisEvidence],
+    field_values: dict[str, tuple[Any, ...]],
+    *,
+    require_timestamp: bool = False,
+) -> tuple[AnalysisEvidence, ...]:
+    """Keep evidence that supports one of the already verified field values."""
+
+    verified: list[AnalysisEvidence] = []
+    for item in valid_evidence_entries(evidence, require_timestamp=require_timestamp):
+        for field_name, values in field_values.items():
+            if not values or not _evidence_matches_field(item, field_name):
+                continue
+            claim = _claim_key(item.claim)
+            if (claim and any(_claim_value_key(value) == claim for value in values)) or (
+                not claim and len(values) == 1
+            ):
+                verified.append(item)
+                break
+    return tuple(verified)
+
+
 def _filter_verified_claims(
     *,
     treatments: tuple[str, ...],
@@ -324,19 +429,30 @@ def _filter_verified_claims(
 ]:
     dropped = False
 
-    def keep(field_name: str, values: tuple[Any, ...]) -> tuple[Any, ...]:
+    def keep(field_name: str, values: tuple[str, ...]) -> tuple[str, ...]:
         nonlocal dropped
         if not values:
             return ()
-        if has_verified_evidence(evidence, field_name, require_timestamp=require_timestamp):
-            return values
-        dropped = True
-        return ()
+        verified = verified_claims(
+            values,
+            field_name,
+            evidence,
+            require_timestamp=require_timestamp,
+        )
+        dropped = dropped or len(verified) != len(values)
+        return verified
+
+    verified_usage = verified_equipment_usage(
+        equipment_usage,
+        evidence,
+        require_timestamp=require_timestamp,
+    )
+    dropped = dropped or len(verified_usage) != len(equipment_usage)
 
     return (
         keep("treatments", treatments),
         keep("equipment_introduced", equipment_introduced),
-        keep("equipment_usage", equipment_usage),
+        verified_usage,
         keep("care_methods", care_methods),
         keep("consultation_methods", consultation_methods),
         keep("reservation_methods", reservation_methods),
@@ -367,7 +483,13 @@ def _parse_evidence(value: Any, *, require_timestamp: bool = False) -> tuple[Ana
             continue
         if raw_end not in (None, "") and end is None:
             continue
-        entry = AnalysisEvidence(category, source_url, quote, start, end)
+        claim = _text(
+            item.get("claim")
+            or item.get("value")
+            or item.get("claim_value")
+            or item.get("for")
+        )
+        entry = AnalysisEvidence(category, source_url, quote, start, end, claim)
         if not is_valid_evidence(entry, require_timestamp=require_timestamp):
             continue
         result.append(entry)

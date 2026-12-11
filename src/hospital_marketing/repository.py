@@ -190,6 +190,7 @@ def _public_material_from_row(row: sqlite3.Row) -> PublicMaterial:
             str(item.get("quote", "")),
             item.get("start_seconds"),
             item.get("end_seconds"),
+            str(item.get("claim", "")),
         )
         for item in _json_list(row["evidence_json"])
         if isinstance(item, dict) and str(item.get("source_url", "")).strip()
@@ -524,6 +525,7 @@ class Repository:
                         "quote": item.quote,
                         "start_seconds": item.start_seconds,
                         "end_seconds": item.end_seconds,
+                        "claim": item.claim,
                     }
                     for item in material.evidence
                 ]),

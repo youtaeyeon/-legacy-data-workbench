@@ -9,7 +9,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..domain import ContentScript, Hospital, PublicMaterial
-from ..public_content import has_verified_evidence, requires_timestamp_evidence, valid_evidence_entries
+from ..public_content import (
+    requires_timestamp_evidence,
+    verified_claims,
+    verified_equipment_usage,
+    verified_evidence_entries,
+)
 from ..repository import Repository
 from ..report import ImportReport
 from ..settings import DEFAULT_PRODUCTS
@@ -29,14 +34,44 @@ def _temporal(value) -> str:
 
 def _public_material_record(item: PublicMaterial) -> dict:
     require_timestamp = requires_timestamp_evidence(item.is_video, item.analysis_scope)
-    verified_evidence = valid_evidence_entries(item.evidence, require_timestamp=require_timestamp)
+    verified_fields = {
+        field_name: verified_claims(
+            values,
+            field_name,
+            item.evidence,
+            require_timestamp=require_timestamp,
+        )
+        for field_name, values in (
+            ("treatments", item.treatments),
+            ("equipment_introduced", item.equipment_introduced),
+            ("care_methods", item.care_methods),
+            ("consultation_methods", item.consultation_methods),
+            ("reservation_methods", item.reservation_methods),
+            ("topics", item.topics),
+        )
+    }
+    verified_usage = verified_equipment_usage(
+        item.equipment_usage,
+        item.evidence,
+        require_timestamp=require_timestamp,
+    )
+    verified_evidence = verified_evidence_entries(
+        item.evidence,
+        {**verified_fields, "equipment_usage": verified_usage},
+        require_timestamp=require_timestamp,
+    )
 
-    def verified_list(field_name: str, values) -> list:
-        if not values:
-            return []
-        if not has_verified_evidence(verified_evidence, field_name, require_timestamp=require_timestamp):
-            return []
-        return list(values)
+    def evidence_record(evidence) -> dict:
+        record = {
+            "category": evidence.category,
+            "source_url": _safe_url(evidence.source_url),
+            "quote": evidence.quote,
+            "start_seconds": evidence.start_seconds,
+            "end_seconds": evidence.end_seconds,
+        }
+        if evidence.claim:
+            record["claim"] = evidence.claim
+        return record
 
     return {
         "platform": item.platform,
@@ -50,24 +85,18 @@ def _public_material_record(item: PublicMaterial) -> dict:
         "analysis_status": item.analysis_status,
         "analysis_scope": item.analysis_scope,
         "summary": item.summary,
-        "treatments": verified_list("treatments", item.treatments),
-        "equipment_introduced": verified_list("equipment_introduced", item.equipment_introduced),
+        "treatments": list(verified_fields["treatments"]),
+        "equipment_introduced": list(verified_fields["equipment_introduced"]),
         "equipment_usage": [
             {"equipment_name": usage.equipment_name, "usage_frequency": usage.usage_frequency, "evidence": usage.evidence}
-            for usage in verified_list("equipment_usage", item.equipment_usage)
+            for usage in verified_usage
         ],
-        "care_methods": verified_list("care_methods", item.care_methods),
-        "consultation_methods": verified_list("consultation_methods", item.consultation_methods),
-        "reservation_methods": verified_list("reservation_methods", item.reservation_methods),
-        "topics": verified_list("topics", item.topics),
+        "care_methods": list(verified_fields["care_methods"]),
+        "consultation_methods": list(verified_fields["consultation_methods"]),
+        "reservation_methods": list(verified_fields["reservation_methods"]),
+        "topics": list(verified_fields["topics"]),
         "evidence": [
-            {
-                "category": evidence.category,
-                "source_url": _safe_url(evidence.source_url),
-                "quote": evidence.quote,
-                "start_seconds": evidence.start_seconds,
-                "end_seconds": evidence.end_seconds,
-            }
+            evidence_record(evidence)
             for evidence in verified_evidence
             if _safe_url(evidence.source_url)
         ],

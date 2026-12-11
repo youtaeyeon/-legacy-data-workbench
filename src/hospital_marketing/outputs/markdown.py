@@ -6,7 +6,12 @@ from urllib.parse import urlsplit
 from ..ai.base import AIProvider
 from ..ai.mock import MockProvider
 from ..domain import Channel, ContentItem, EquipmentDelivery, Hospital, MarketingMaterial, PublicMaterial
-from ..public_content import has_verified_evidence, requires_timestamp_evidence, valid_evidence_entries
+from ..public_content import (
+    requires_timestamp_evidence,
+    verified_claims,
+    verified_equipment_usage,
+    verified_evidence_entries,
+)
 from .scripts import NOTICE
 
 
@@ -42,7 +47,41 @@ def _public_material_lines(material: PublicMaterial) -> list[str]:
     url = _safe_url(material.url)
     title = f"[{_text(material.title)}]({url})" if url else _text(material.title)
     require_timestamp = requires_timestamp_evidence(material.is_video, material.analysis_scope)
-    verified_evidence = valid_evidence_entries(material.evidence, require_timestamp=require_timestamp)
+    verified_fields = {
+        field_name: verified_claims(
+            values,
+            field_name,
+            material.evidence,
+            require_timestamp=require_timestamp,
+        )
+        for field_name, values in (
+            ("treatments", material.treatments),
+            ("equipment_introduced", material.equipment_introduced),
+            ("care_methods", material.care_methods),
+            ("consultation_methods", material.consultation_methods),
+            ("reservation_methods", material.reservation_methods),
+            ("topics", material.topics),
+        )
+    }
+    verified_usage = verified_equipment_usage(
+        material.equipment_usage,
+        material.evidence,
+        require_timestamp=require_timestamp,
+    )
+    verified_evidence = verified_evidence_entries(
+        material.evidence,
+        {**verified_fields, "equipment_usage": verified_usage},
+        require_timestamp=require_timestamp,
+    )
+
+    def analysis_line(label: str, values: tuple[str, ...], field_name: str) -> str:
+        verified = verified_fields[field_name]
+        if verified:
+            return f"- {label}: {_analysis_value(verified)}"
+        if values:
+            return f"- {label}: 미확인 (근거 없음)"
+        return f"- {label}: 확인된 항목 없음"
+
     lines = [
         f"### {title}",
         "",
@@ -64,18 +103,16 @@ def _public_material_lines(material: PublicMaterial) -> list[str]:
         ("예약 방식", "reservation_methods", material.reservation_methods),
         ("콘텐츠 주제", "topics", material.topics),
     ):
-        verified = has_verified_evidence(verified_evidence, field_name, require_timestamp=require_timestamp)
-        lines.append(f"- {label}: {_analysis_value(values, verified=verified)}")
-    if material.equipment_usage:
-        if has_verified_evidence(verified_evidence, "equipment_usage", require_timestamp=require_timestamp):
-            lines.append("- 실제 사용 빈도 관찰:")
-            lines.extend(
-                f"  - {_text(item.equipment_name)}: {_text(item.usage_frequency)}"
-                + (f" ({_text(item.evidence)})" if item.evidence else "")
-                for item in material.equipment_usage
-            )
-        else:
-            lines.append("- 실제 사용 빈도 관찰: 미확인 (근거 없음)")
+        lines.append(analysis_line(label, values, field_name))
+    if verified_usage:
+        lines.append("- 실제 사용 빈도 관찰:")
+        lines.extend(
+            f"  - {_text(item.equipment_name)}: {_text(item.usage_frequency)}"
+            + (f" ({_text(item.evidence)})" if item.evidence else "")
+            for item in verified_usage
+        )
+    elif material.equipment_usage:
+        lines.append("- 실제 사용 빈도 관찰: 미확인 (근거 없음)")
     if material.analysis_error:
         lines.append(f"- 분석 안내: {_text(material.analysis_error)}")
     if verified_evidence:

@@ -83,6 +83,7 @@ class AnalysisEvidence:
     quote: str = ""
     start_seconds: float | None = None
     end_seconds: float | None = None
+    claim: str = ""
 
     @property
     def start_timestamp(self) -> float | None:

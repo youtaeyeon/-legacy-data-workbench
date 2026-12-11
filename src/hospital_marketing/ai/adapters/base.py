@@ -25,7 +25,8 @@ SYSTEM_PROMPT = (
     "needs_review), matched_product (one allowed product or null), and evidence. Use relevant only with "
     "direct evidence and use needs_review when uncertain. For public video analysis, follow the task's "
     "analysis_status and analysis_scope schema, keep metadata-only results explicitly scoped, and attach "
-    "each claim to a source URL and optional timestamp. Never invent a link, fact, or usage frequency."
+        "each claim to a source URL and optional timestamp. Evidence must identify the exact claim it supports; "
+        "never use a field-level source for multiple claims or invent a link, fact, or usage frequency."
 )
 
 MAX_HTTP_RETRIES = 3

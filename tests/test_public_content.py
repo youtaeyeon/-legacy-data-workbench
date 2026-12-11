@@ -136,12 +136,14 @@ def test_claude_public_materials_prompt_and_response_include_analysis_fields_and
                 "reservation_methods": ["네이버 예약"],
                 "topics": ["진료 안내", "예약 방법"],
                 "evidence": [
-                    {"category": "treatments", "source_url": "https://mock-clinic.example.test/care", "quote": "색소 레이저 치료"},
-                    {"category": "equipment_introduced", "source_url": "https://mock-clinic.example.test/care", "quote": "보유 장비: 목업 레이저 A"},
-                    {"category": "care_methods", "source_url": "https://mock-clinic.example.test/care", "quote": "원장 직접 진료"},
-                    {"category": "consultation_methods", "source_url": "https://mock-clinic.example.test/care", "quote": "카카오톡·전화 상담"},
-                    {"category": "reservation_methods", "source_url": "https://mock-clinic.example.test/care", "quote": "네이버 예약 가능"},
-                    {"category": "topics", "source_url": "https://mock-clinic.example.test/care", "quote": "진료 및 예약 안내 페이지"},
+                    {"category": "treatments", "claim": "색소 레이저 치료", "source_url": "https://mock-clinic.example.test/care", "quote": "색소 레이저 치료"},
+                    {"category": "equipment_introduced", "claim": "목업 레이저 A", "source_url": "https://mock-clinic.example.test/care", "quote": "보유 장비: 목업 레이저 A"},
+                    {"category": "care_methods", "claim": "원장 직접 진료", "source_url": "https://mock-clinic.example.test/care", "quote": "원장 직접 진료"},
+                    {"category": "consultation_methods", "claim": "카카오톡 상담", "source_url": "https://mock-clinic.example.test/care", "quote": "카카오톡 상담"},
+                    {"category": "consultation_methods", "claim": "전화 상담", "source_url": "https://mock-clinic.example.test/care", "quote": "전화 상담"},
+                    {"category": "reservation_methods", "claim": "네이버 예약", "source_url": "https://mock-clinic.example.test/care", "quote": "네이버 예약 가능"},
+                    {"category": "topics", "claim": "진료 안내", "source_url": "https://mock-clinic.example.test/care", "quote": "진료 안내 페이지"},
+                    {"category": "topics", "claim": "예약 방법", "source_url": "https://mock-clinic.example.test/care", "quote": "예약 방법 안내"},
                 ],
             }
         ],
@@ -180,6 +182,8 @@ def test_claude_public_materials_prompt_and_response_include_analysis_fields_and
     ):
         assert field in schema_material
         assert field in captured_prompts[0]["task"]
+    assert "claim" in schema_material["evidence"][0]
+    assert "claim-level" in captured_prompts[0]["task"]
 
     materials, restrictions, discarded = parse_public_material_response(raw, "MOCK-001")
     assert discarded == 0
@@ -191,7 +195,7 @@ def test_claude_public_materials_prompt_and_response_include_analysis_fields_and
     assert material.consultation_methods == ("카카오톡 상담", "전화 상담")
     assert material.reservation_methods == ("네이버 예약",)
     assert material.topics == ("진료 안내", "예약 방법")
-    assert len(material.evidence) == 6
+    assert len(material.evidence) == 8
     assert all(item.source_url == "https://mock-clinic.example.test/care" for item in material.evidence)
     assert [(item.platform, item.reason) for item in restrictions] == [("인스타그램", "로그인 필요")]
 
@@ -264,6 +268,81 @@ def test_parser_drops_unverified_claims_without_valid_source_url_or_video_timest
     assert metadata_only.analysis_scope == ANALYSIS_SCOPE_METADATA
     assert metadata_only.treatments == ("설명란 치료",)
     assert metadata_only.equipment_introduced == ()
+
+
+def test_parser_maps_each_claim_to_its_own_evidence_and_rejects_operation_alias():
+    source_url = "https://clinic.example.test/guide"
+    materials, _restrictions, discarded = parse_public_material_response(
+        {
+            "materials": [{
+                "platform": "홈페이지",
+                "title": "혼합 주장",
+                "url": source_url,
+                "treatments": ["확인 치료", "근거 없는 치료"],
+                "equipment_usage": [
+                    {"equipment_name": "확인 장비", "usage_frequency": "2회"},
+                    {"equipment_name": "근거 없는 장비", "usage_frequency": "매일"},
+                ],
+                "care_methods": ["확인 진료"],
+                "consultation_methods": ["운영 별칭 상담"],
+                "reservation_methods": ["운영 별칭 예약"],
+                "topics": ["확인 주제", "근거 없는 주제"],
+                "evidence": [
+                    {"category": "treatments", "claim": "확인 치료", "source_url": source_url, "quote": "확인 치료"},
+                    {"category": "treatments", "claim": "근거 없는 치료", "source_url": "javascript:alert(1)", "quote": "추정"},
+                    {"category": "equipment_usage", "claim": "확인 장비", "source_url": source_url, "quote": "장비 사용"},
+                    {"category": "equipment_usage", "claim": "근거 없는 장비", "source_url": "javascript:alert(1)", "quote": "추정"},
+                    {"category": "care_methods", "claim": "확인 진료", "source_url": source_url, "quote": "진료"},
+                    {"category": "operation", "claim": "운영 별칭 상담", "source_url": source_url, "quote": "상담"},
+                    {"category": "운영", "claim": "운영 별칭 예약", "source_url": source_url, "quote": "예약"},
+                    {"category": "topics", "claim": "확인 주제", "source_url": source_url, "quote": "주제"},
+                    {"category": "topics", "claim": "근거 없는 주제", "source_url": "javascript:alert(1)", "quote": "추정"},
+                ],
+            }]
+        },
+        "MOCK-001",
+    )
+
+    assert discarded == 0
+    material = materials[0]
+    assert material.treatments == ("확인 치료",)
+    assert material.equipment_usage == (EquipmentUsage("확인 장비", "2회"),)
+    assert material.care_methods == ("확인 진료",)
+    assert material.consultation_methods == ()
+    assert material.reservation_methods == ()
+    assert material.topics == ("확인 주제",)
+
+
+def test_markdown_and_dashboard_filter_mixed_claims_by_evidence(tmp_path):
+    source_url = "https://clinic.example.test/guide"
+    material = PublicMaterial(
+        hospital_id="MOCK-001",
+        platform="홈페이지",
+        title="혼합 주장",
+        url=source_url,
+        treatments=("확인 치료", "미검증 치료"),
+        evidence=(
+            AnalysisEvidence("treatments", source_url, "확인 치료", claim="확인 치료"),
+            AnalysisEvidence("treatments", "javascript:alert(1)", "미검증 치료", claim="미검증 치료"),
+        ),
+    )
+    hospital = Hospital("MOCK-001", "목업 병원")
+    markdown = render_hospital_markdown(
+        hospital, [], [], [], [], MockProvider(), public_materials=[material]
+    )
+    assert "확인 치료" in markdown
+    assert "미검증 치료" not in markdown
+
+    repository = Repository(tmp_path / "app.db")
+    repository.initialize()
+    repository.upsert_hospital(hospital)
+    repository.save_public_material(material)
+    dashboard_path = render_dashboard(repository, tmp_path / "dashboard" / "index.html")
+    data_js = (dashboard_path.parent / "data.js").read_text(encoding="utf-8")
+    payload = json.loads(data_js.split("=", 1)[1].strip().removesuffix(";"))
+    assert payload["hospitals"][0]["public_materials"][0]["treatments"] == ["확인 치료"]
+    assert "미검증 치료" not in data_js
+    repository.close()
 
 
 def test_markdown_marks_unverified_claims_as_unconfirmed_instead_of_facts():
