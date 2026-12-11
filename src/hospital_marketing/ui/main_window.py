@@ -33,6 +33,7 @@ from ..version import APP_VERSION
 from ..workflow import ImportWorkflow, WorkflowProgress
 from .settings_dialog import SettingsDialog
 from .hospital_channel_search_dialog import HospitalChannelSearchDialog
+from .proposal_draft_dialog import ProposalDraftDialog
 
 
 logger = get_logger("ui")
@@ -256,6 +257,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.open_dashboard_button.setEnabled(False)
         self.open_dashboard_button.clicked.connect(self._open_dashboard)
         action_buttons.addWidget(self.open_dashboard_button)
+        self.proposal_draft_button = QtWidgets.QPushButton("제안서 초안 생성")
+        self.proposal_draft_button.setObjectName("proposal_draft_button")
+        self.proposal_draft_button.setEnabled(False)
+        self.proposal_draft_button.clicked.connect(self._open_proposal_draft_dialog)
+        action_buttons.addWidget(self.proposal_draft_button)
 
         self.import_progress = QtWidgets.QProgressBar()
         self.import_progress.setObjectName("import_progress")
@@ -530,6 +536,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.settings_store.save(updated)
         self._cancel_event.clear()
         self.open_dashboard_button.setEnabled(False)
+        self.proposal_draft_button.setEnabled(False)
         self.run_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.import_progress.setVisible(True)
@@ -623,11 +630,13 @@ class MainWindow(QtWidgets.QMainWindow):
             if not updated.mock_mode:
                 self._record_ai_connection_check(updated, False)
             self.open_dashboard_button.setEnabled(False)
+            self.proposal_draft_button.setEnabled(False)
         except Exception as exc:
             self._hide_import_progress()
             log_exception(logger, logging.ERROR, "가져오기 처리 실패", exc)
             self.status_label.setText("처리에 실패했습니다. 입력 파일과 설정을 확인한 뒤 다시 시도해 주세요.")
             self.open_dashboard_button.setEnabled(False)
+            self.proposal_draft_button.setEnabled(False)
 
     def _record_ai_connection_check(self, settings: AppSettings, succeeded: bool) -> None:
         current = self.settings_store.load()
@@ -714,12 +723,14 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.dashboard_path = None
             self.open_dashboard_button.setEnabled(False)
+            self.proposal_draft_button.setEnabled(False)
 
     def _set_dashboard_path(self, path: Path) -> None:
         self.dashboard_path = Path(path)
         self.open_dashboard_button.setEnabled(True)
+        self.proposal_draft_button.setEnabled(True)
 
-    def _open_dashboard(self) -> None:
+    def _resolve_target_dir(self) -> Path | None:
         settings = self.settings_store.load()
         target_dir = self._effective_target_dir(settings)
         if target_dir is None and self.dashboard_path is not None:
@@ -727,6 +738,30 @@ class MainWindow(QtWidgets.QMainWindow):
                 target_dir = self.dashboard_path.parent.parent
             else:
                 target_dir = self.dashboard_path.parent
+        return target_dir
+
+    def _open_proposal_draft_dialog(self) -> None:
+        target_dir = self._resolve_target_dir()
+        if target_dir is None:
+            self.status_label.setText("제안서 초안을 만들 Target · 결과 저장 폴더를 지정해 주세요.")
+            self.proposal_draft_button.setEnabled(False)
+            return
+        dialog = ProposalDraftDialog(
+            target_dir,
+            open_path=self.open_path,
+            parent=self,
+        )
+        dialog.exec()
+        saved = dialog.saved_files
+        if saved is not None:
+            self.status_label.setText(
+                f"편집 가능한 제안서 초안을 저장했습니다: {saved.markdown_path.name}"
+                + (f", {saved.docx_path.name}" if saved.docx_path else "")
+                + f" ({saved.markdown_path.parent})"
+            )
+
+    def _open_dashboard(self) -> None:
+        target_dir = self._resolve_target_dir()
         if target_dir is None:
             self.status_label.setText("대시보드를 열 Target · 결과 저장 폴더를 지정해 주세요.")
             self.open_dashboard_button.setEnabled(False)
