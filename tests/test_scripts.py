@@ -108,7 +108,8 @@ def test_generates_deterministic_script_files_index_wiki_links_and_standalone_da
     assert "## 스크립트" in script.read_text(encoding="utf-8")
     assert "스크립트" in (target / "wiki" / "HM-001.md").read_text(encoding="utf-8")
     html = (target / "dashboard" / "index.html").read_text(encoding="utf-8")
-    assert "✍️ 콘텐츠 제작" in html
+    assert '>콘텐츠 제작</button>' in html
+    assert "✍️" not in html
     assert "navigator.clipboard" in html
     assert 'id="script-modal"' in html
     assert "openScript=(h,c)" in html

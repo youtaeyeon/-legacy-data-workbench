@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..ai.mock import MockProvider
 from ..channel_discovery import (
     ChannelCandidate,
+    ChannelSearchComparison,
     ChannelSearchResult,
     HospitalRegistrationResult,
     SEARCH_STATUS_ACCESS_RESTRICTED,
@@ -16,11 +17,12 @@ from ..channel_discovery import (
     SEARCH_STATUS_FOUND,
     SEARCH_STATUS_NOT_FOUND,
     SEARCH_STATUS_UNCERTAIN,
+    compare_candidates_with_existing,
     match_existing_hospitals,
     register_hospital_with_channels,
     search_hospital_channels,
 )
-from ..domain import Hospital
+from ..domain import Channel, Hospital
 from ..outputs.dashboard import refresh_dashboard
 from ..outputs.generate import generate_outputs
 from ..repository import Repository
@@ -64,7 +66,13 @@ class _HospitalChannelSearchWorker(QtCore.QObject):
                 ChannelSearchResult(SEARCH_STATUS_CANCELLED, message="검색을 취소했습니다.")
             )
             return
-        result = search_hospital_channels(self.provider, self.hospital)
+        try:
+            result = search_hospital_channels(self.provider, self.hospital)
+        except Exception:
+            result = ChannelSearchResult(
+                SEARCH_STATUS_FAILED,
+                message="온라인 채널을 검색하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+            )
         if self.cancel_event.is_set():
             self.finished.emit(
                 ChannelSearchResult(SEARCH_STATUS_CANCELLED, message="검색을 취소했습니다.")
@@ -104,14 +112,85 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         self.cancel_event = Event()
         self._worker_thread: QtCore.QThread | None = None
         self._worker: _HospitalChannelSearchWorker | None = None
+        self._is_searching = False
         self._close_when_finished = False
         self._candidates: list[ChannelCandidate] = []
         self._decisions: list[str] = []
+        self._existing_channels: list[Channel] = []
+        self._candidate_is_existing: list[bool] = []
         self._search_result: ChannelSearchResult | None = None
         self._registration_result: HospitalRegistrationResult | None = None
 
         self.setWindowTitle("공식 홈페이지·SNS 탐색 및 병원 등록")
-        self.resize(1080, 620)
+        self.resize(1120, 660)
+        self.setStyleSheet("""
+            QDialog { background: #f3eee2; color: #000000; }
+            QLabel { color: #000000; }
+            QLabel#hospital_name_label, QLabel#hospital_region_label, QLabel#hospital_address_label {
+                color: #000000;
+                font-weight: 600;
+            }
+            QLabel#search_progress_label { color: #000000; font-weight: 600; }
+            QLineEdit {
+                min-height: 32px;
+                border: 1px solid rgba(9,34,63,0.25);
+                border-radius: 4px;
+                padding: 4px 8px;
+                background: #ffffff;
+                color: #000000;
+            }
+            QComboBox {
+                min-height: 30px;
+                border: 1px solid rgba(9,34,63,0.25);
+                border-radius: 4px;
+                padding: 2px 8px;
+                background: #ffffff;
+                color: #000000;
+            }
+            QPushButton {
+                min-height: 34px;
+                border: 1px solid rgba(9,34,63,0.2);
+                border-radius: 4px;
+                padding: 4px 12px;
+                background: #faf7ee;
+                color: #09223f;
+            }
+            QPushButton:hover { background: #e9e3d3; }
+            QPushButton:disabled { color: #7a7f83; background: #e9e3d3; }
+            QPushButton#hospital_channel_search_button:enabled {
+                background: #09223f;
+                color: #f3eee2;
+                font-weight: 700;
+            }
+            QPushButton#register_hospital_button:enabled {
+                background: #245c9e;
+                color: #ffffff;
+                font-weight: 600;
+            }
+            QProgressBar#search_progress {
+                color: #000000;
+                text-align: center;
+                border: 1px solid rgba(9,34,63,0.2);
+                border-radius: 5px;
+                background: #faf7ee;
+            }
+            QProgressBar#search_progress::chunk {
+                background: #245c9e;
+                border-radius: 4px;
+            }
+            QTableWidget {
+                background: #ffffff;
+                color: #000000;
+                gridline-color: #d8d4c8;
+            }
+            QHeaderView::section {
+                background: #e9e3d3;
+                color: #000000;
+                padding: 6px;
+                border: 1px solid #d8d4c8;
+                font-weight: 600;
+            }
+        """)
 
         layout = QtWidgets.QVBoxLayout(self)
         intro = QtWidgets.QLabel(
@@ -122,37 +201,47 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         layout.addWidget(intro)
 
         form_grid = QtWidgets.QGridLayout()
-        name_label = QtWidgets.QLabel("병원명")
+        self.hospital_name_label = QtWidgets.QLabel("병원명")
+        self.hospital_name_label.setObjectName("hospital_name_label")
+        self.hospital_name_label.setStyleSheet("color: #000000;")
         self.hospital_name_edit = QtWidgets.QLineEdit(hospital_name)
         self.hospital_name_edit.setObjectName("hospital_name_edit")
         self.hospital_name_edit.setAccessibleName("탐색할 병원명")
         self.hospital_name_edit.setPlaceholderText("예: 목업 병원")
-        name_label.setBuddy(self.hospital_name_edit)
+        self.hospital_name_edit.setStyleSheet("color: #000000; background: #ffffff;")
+        self.hospital_name_label.setBuddy(self.hospital_name_edit)
 
-        region_label = QtWidgets.QLabel("지역")
+        self.region_label = QtWidgets.QLabel("지역")
+        self.region_label.setObjectName("hospital_region_label")
+        self.region_label.setStyleSheet("color: #000000;")
         self.region_edit = QtWidgets.QLineEdit(region)
         self.region_edit.setObjectName("hospital_region_edit")
         self.region_edit.setAccessibleName("병원 지역")
         self.region_edit.setPlaceholderText("예: 서울 강남구 (동명 병원 구분)")
-        region_label.setBuddy(self.region_edit)
+        self.region_edit.setStyleSheet("color: #000000; background: #ffffff;")
+        self.region_label.setBuddy(self.region_edit)
 
-        address_label = QtWidgets.QLabel("주소")
+        self.address_label = QtWidgets.QLabel("주소")
+        self.address_label.setObjectName("hospital_address_label")
+        self.address_label.setStyleSheet("color: #000000;")
         self.address_edit = QtWidgets.QLineEdit(address)
         self.address_edit.setObjectName("hospital_address_edit")
         self.address_edit.setAccessibleName("병원 주소")
         self.address_edit.setPlaceholderText("예: 서울특별시 강남구 테헤란로 101 (지점 구분)")
-        address_label.setBuddy(self.address_edit)
+        self.address_edit.setStyleSheet("color: #000000; background: #ffffff;")
+        self.address_label.setBuddy(self.address_edit)
 
         self.search_button = QtWidgets.QPushButton("탐색")
         self.search_button.setObjectName("hospital_channel_search_button")
+        self.search_button.setDefault(True)
         self.search_button.clicked.connect(self._start_search)
 
-        form_grid.addWidget(name_label, 0, 0)
+        form_grid.addWidget(self.hospital_name_label, 0, 0)
         form_grid.addWidget(self.hospital_name_edit, 0, 1)
-        form_grid.addWidget(region_label, 0, 2)
+        form_grid.addWidget(self.region_label, 0, 2)
         form_grid.addWidget(self.region_edit, 0, 3)
         form_grid.addWidget(self.search_button, 0, 4)
-        form_grid.addWidget(address_label, 1, 0)
+        form_grid.addWidget(self.address_label, 1, 0)
         form_grid.addWidget(self.address_edit, 1, 1, 1, 4)
         form_grid.setColumnStretch(1, 2)
         form_grid.setColumnStretch(3, 1)
@@ -178,16 +267,30 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         self._set_status_badge("idle")
         control_row.addWidget(self.result_status_badge)
 
-        self.status_label = QtWidgets.QLabel("검색을 시작하면 후보 링크와 공식 채널 판단 근거를 보여 줍니다.")
+        self.status_label = QtWidgets.QLabel("병원명을 입력하고 탐색을 누르면 후보 링크와 공식 채널 판단 근거를 보여 줍니다.")
         self.status_label.setObjectName("search_status_label")
         self.status_label.setWordWrap(True)
         control_row.addWidget(self.status_label, 1)
 
         self.cancel_button = QtWidgets.QPushButton("취소")
+        self.cancel_button.setAutoDefault(False)
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self._cancel_search)
         control_row.addWidget(self.cancel_button)
         layout.addLayout(control_row)
+
+        self.search_progress_label = QtWidgets.QLabel("")
+        self.search_progress_label.setObjectName("search_progress_label")
+        self.search_progress_label.setVisible(False)
+        layout.addWidget(self.search_progress_label)
+
+        self.search_progress = QtWidgets.QProgressBar()
+        self.search_progress.setObjectName("search_progress")
+        self.search_progress.setRange(0, 0)
+        self.search_progress.setTextVisible(False)
+        self.search_progress.setMinimumHeight(14)
+        self.search_progress.setVisible(False)
+        layout.addWidget(self.search_progress)
 
         self.restrictions_label = QtWidgets.QLabel("")
         self.restrictions_label.setObjectName("search_restrictions_label")
@@ -198,9 +301,18 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         )
         layout.addWidget(self.restrictions_label)
 
-        self.table = QtWidgets.QTableWidget(0, 7)
+        self.existing_channels_label = QtWidgets.QLabel("")
+        self.existing_channels_label.setObjectName("existing_channels_label")
+        self.existing_channels_label.setWordWrap(True)
+        self.existing_channels_label.setVisible(False)
+        self.existing_channels_label.setStyleSheet(
+            "QLabel { background: #dce8f7; color: #09223f; border-radius: 4px; padding: 6px 10px; }"
+        )
+        layout.addWidget(self.existing_channels_label)
+
+        self.table = QtWidgets.QTableWidget(0, 8)
         self.table.setObjectName("hospital_channel_candidates_table")
-        self.table.setHorizontalHeaderLabels(["채널", "이름", "링크", "근거", "확신도", "상태", "등록 처리"])
+        self.table.setHorizontalHeaderLabels(["채널", "이름", "링크", "근거", "확신도", "상태", "등록 처리", "구분"])
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.table.cellDoubleClicked.connect(self._open_link)
         layout.addWidget(self.table)
@@ -209,9 +321,11 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         footer_row.addStretch(1)
         self.register_button = QtWidgets.QPushButton("병원·선택 채널 등록")
         self.register_button.setObjectName("register_hospital_button")
+        self.register_button.setAutoDefault(False)
         self.register_button.clicked.connect(self._register_hospital)
         footer_row.addWidget(self.register_button)
         self.close_button = QtWidgets.QPushButton("닫기")
+        self.close_button.setAutoDefault(False)
         self.close_button.clicked.connect(self.accept)
         footer_row.addWidget(self.close_button)
         layout.addLayout(footer_row)
@@ -219,7 +333,10 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         self.hospital_name_edit.textChanged.connect(self._refresh_existing_matches)
         self.region_edit.textChanged.connect(self._refresh_existing_matches)
         self.address_edit.textChanged.connect(self._refresh_existing_matches)
+        self.match_target_combo.currentIndexChanged.connect(self._on_match_target_changed)
         self._refresh_existing_matches()
+        if not hospital_name.strip():
+            self.hospital_name_edit.setFocus()
 
     @property
     def candidates(self) -> tuple[ChannelCandidate, ...]:
@@ -251,7 +368,7 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
             "padding: 4px 10px; font-weight: 700; }"
         )
 
-    def _refresh_existing_matches(self) -> None:
+    def _refresh_existing_matches(self, *, render_candidates: bool = True) -> None:
         previous_selected = str(self.match_target_combo.currentData() or "")
         self.match_target_combo.blockSignals(True)
         self.match_target_combo.clear()
@@ -262,6 +379,7 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
                 "Target · 결과 저장 폴더를 지정하면 확인한 병원과 공식 채널을 DB에 바로 등록할 수 있습니다."
             )
             self.match_target_combo.blockSignals(False)
+            self._update_existing_channel_comparison()
             return
 
         db_path = self.target_dir / "data" / "app.db"
@@ -271,6 +389,7 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         if not hospital_name or not db_path.is_file():
             self.match_notice_label.setText("새 병원으로 등록됩니다. 동명 병원·지점이 있다면 지역·주소를 함께 입력하세요.")
             self.match_target_combo.blockSignals(False)
+            self._update_existing_channel_comparison()
             return
 
         repository = Repository(db_path)
@@ -309,12 +428,55 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         else:
             self.match_notice_label.setText("새 병원으로 등록할 수 있습니다.")
         self.match_target_combo.blockSignals(False)
+        self._update_existing_channel_comparison()
+        if render_candidates and self._candidates and len(self._decisions) == len(self._candidates):
+            self._render_candidates()
+
+    def _on_match_target_changed(self) -> None:
+        self._update_existing_channel_comparison()
+        if self._candidates and len(self._decisions) == len(self._candidates):
+            self._render_candidates()
+
+    def _load_existing_channels_for_selected(self) -> list[Channel]:
+        existing_hospital_id = str(self.match_target_combo.currentData() or "")
+        if not existing_hospital_id or self.target_dir is None:
+            return []
+        db_path = self.target_dir / "data" / "app.db"
+        if not db_path.is_file():
+            return []
+        repository = Repository(db_path)
+        try:
+            repository.initialize()
+            return repository.list_channels(existing_hospital_id)
+        finally:
+            repository.close()
+
+    def _update_existing_channel_comparison(self) -> ChannelSearchComparison:
+        self._existing_channels = self._load_existing_channels_for_selected()
+        comparison = compare_candidates_with_existing(self._candidates, self._existing_channels)
+        self._candidate_is_existing = [item.is_existing for item in comparison.items]
+        if self._existing_channels:
+            summary = ", ".join(f"{channel.platform} ({channel.url})" for channel in self._existing_channels)
+            self.existing_channels_label.setText(
+                f"기존 확인 채널 {len(self._existing_channels)}개 유지됨: {summary} "
+                "(조회 실패·미발견 시에도 삭제되지 않습니다.)"
+            )
+            self.existing_channels_label.setVisible(True)
+        else:
+            self.existing_channels_label.setText("")
+            self.existing_channels_label.setVisible(False)
+        return comparison
+
+    def candidate_change_label(self, row: int) -> str:
+        if 0 <= row < len(self._candidate_is_existing) and self._candidate_is_existing[row]:
+            return "기존 채널"
+        return "새 채널"
 
     def start_search(self) -> None:
         self._start_search()
 
     def _start_search(self) -> None:
-        if self._worker_thread is not None and self._worker_thread.isRunning():
+        if self._is_searching or (self._worker_thread is not None and self._worker_thread.isRunning()):
             return
         hospital_name = self.hospital_name_edit.text().strip()
         if not hospital_name:
@@ -322,16 +484,29 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
             self.status_label.setText("병원명을 입력해 주세요.")
             self.hospital_name_edit.setFocus()
             return
+        if self.provider is None:
+            self._set_status_badge("idle")
+            self.status_label.setText(
+                "공식 홈페이지·SNS 탐색은 구독 연동 Claude CLI에서만 지원합니다. "
+                "AI 설정에서 Claude CLI를 선택하거나 병원 정보만 직접 등록할 수 있습니다."
+            )
+            return
 
         region = self.region_edit.text().strip() or None
         address = self.address_edit.text().strip() or None
+        self._is_searching = True
         self.cancel_event.clear()
         self._set_controls_enabled(False)
         self.cancel_button.setEnabled(True)
         self._set_status_badge("searching")
         self.restrictions_label.setVisible(False)
         location_suffix = f" ({' · '.join(p for p in (region, address) if p)})" if (region or address) else ""
-        self.status_label.setText(f"{hospital_name}{location_suffix}의 공식 홈페이지·SNS를 검색 중입니다…")
+        searching_message = f"{hospital_name}{location_suffix}의 공식 홈페이지·SNS를 검색 중입니다…"
+        self.status_label.setText(searching_message)
+        self.search_progress_label.setText(searching_message)
+        self.search_progress_label.setVisible(True)
+        self.search_progress.setRange(0, 0)
+        self.search_progress.setVisible(True)
 
         hospital_id = str(self.match_target_combo.currentData() or "") or "MANUAL-SEARCH"
         hospital = Hospital(hospital_id, hospital_name, region=region, address=address)
@@ -357,15 +532,23 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
     def _cancel_search(self) -> None:
         self.cancel_event.set()
         self.cancel_button.setEnabled(False)
+        self.search_progress_label.setText("검색을 취소하는 중입니다…")
         self.status_label.setText("현재 검색이 끝난 뒤 취소됩니다.")
 
     @QtCore.Slot(object)
     def _search_finished(self, result: ChannelSearchResult) -> None:
+        self._is_searching = False
+        self.search_progress.setVisible(False)
+        self.search_progress_label.setVisible(False)
         self._search_result = result
         self._candidates = list(result.candidates)
+        self._refresh_existing_matches(render_candidates=False)
+        comparison = self._update_existing_channel_comparison()
         self._decisions = [
-            DECISION_PENDING if candidate.needs_confirmation else DECISION_REGISTER
-            for candidate in self._candidates
+            DECISION_REGISTER
+            if is_existing
+            else (DECISION_PENDING if candidate.needs_confirmation else DECISION_REGISTER)
+            for candidate, is_existing in zip(self._candidates, self._candidate_is_existing)
         ]
         self._render_candidates()
         self._set_controls_enabled(True)
@@ -379,23 +562,35 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         else:
             self.restrictions_label.setVisible(False)
 
+        preserved_suffix = (
+            f" 기존 확인 채널 {len(self._existing_channels)}개는 그대로 유지됩니다."
+            if self._existing_channels
+            else ""
+        )
         if result.status == SEARCH_STATUS_CANCELLED:
-            self.status_label.setText(result.message or "검색을 취소했습니다.")
+            self.status_label.setText(f"{result.message or '검색을 취소했습니다.'}{preserved_suffix}")
         elif result.status == SEARCH_STATUS_FAILED:
-            self.status_label.setText(f"검색 실패 · {result.message or '온라인 채널을 검색하지 못했습니다.'}")
+            self.status_label.setText(
+                f"검색 실패 · {result.message or '온라인 채널을 검색하지 못했습니다.'}{preserved_suffix}"
+            )
         elif result.status == SEARCH_STATUS_ACCESS_RESTRICTED:
             detail = result.message or "로그인 필요 또는 접근 제한으로 공식 채널을 확인하지 못했습니다."
             self.status_label.setText(
-                f"접근 제한 · {detail} 병원 정보만 먼저 등록하거나 링크를 직접 확인해 주세요."
+                f"접근 제한 · {detail} 병원 정보만 먼저 등록하거나 링크를 직접 확인해 주세요.{preserved_suffix}"
             )
         elif result.status == SEARCH_STATUS_NOT_FOUND:
             self.status_label.setText(
                 "미발견 · 확인할 수 있는 공식 홈페이지·SNS 후보를 찾지 못했습니다. "
-                "병원명·지역·주소를 확인하거나 병원만 먼저 등록할 수 있습니다."
+                f"병원명·지역·주소를 확인하거나 병원만 먼저 등록할 수 있습니다.{preserved_suffix}"
             )
         elif result.status == SEARCH_STATUS_UNCERTAIN:
+            diff_note = (
+                f" (새 채널 {len(comparison.new_candidates)}개 · 기존 채널 {len(comparison.existing_candidates)}개)"
+                if self._existing_channels
+                else ""
+            )
             self.status_label.setText(
-                f"불확실 후보 {len(result.candidates)}개를 찾았습니다. "
+                f"불확실 후보 {len(result.candidates)}개{diff_note}를 찾았습니다. "
                 "링크와 근거를 확인해 '공식 채널로 등록'으로 확정하거나 '확인 필요 후보로 저장'으로 남기세요."
             )
         else:
@@ -404,18 +599,27 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
             summary = f"후보 {len(result.candidates)}개(공식 확인 {confident_count}개"
             if uncertain_count:
                 summary += f", 불확실·확인 필요 {uncertain_count}개"
+            if self._existing_channels:
+                summary += (
+                    f" · 새 채널 {len(comparison.new_candidates)}개 · "
+                    f"기존 채널 {len(comparison.existing_candidates)}개"
+                )
             summary += ")를 찾았습니다. 링크와 근거를 확인한 뒤 등록 버튼을 눌러 저장하세요."
             if result.restrictions:
                 summary += " 일부 플랫폼은 접근 제한으로 확인하지 못했습니다."
             self.status_label.setText(summary)
 
-        self._refresh_existing_matches()
         if self._close_when_finished:
             self.accept()
 
     def _status_text_for_row(self, row: int) -> str:
         candidate = self._candidates[row]
         decision = self._decisions[row]
+        is_existing = 0 <= row < len(self._candidate_is_existing) and self._candidate_is_existing[row]
+        if is_existing:
+            if decision == DECISION_EXCLUDE:
+                return "기존 채널 유지 (추가 안 함)"
+            return "기존 확인 채널"
         if decision == DECISION_EXCLUDE:
             return "제외"
         if candidate.needs_confirmation:
@@ -451,6 +655,7 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
         for row, candidate in enumerate(self._candidates):
             decision = self._decisions[row]
             status_text = self._status_text_for_row(row)
+            change_label = self.candidate_change_label(row)
             values = [
                 candidate.platform,
                 candidate.channel_name,
@@ -479,6 +684,17 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
                 lambda _idx, r=row, widget=combo: self._on_decision_changed(r, widget)
             )
             self.table.setCellWidget(row, 6, combo)
+
+            change_item = QtWidgets.QTableWidgetItem(change_label)
+            change_item.setFlags(change_item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+            if change_label == "기존 채널":
+                change_item.setForeground(QtGui.QColor("#4b5563"))
+            else:
+                change_item.setForeground(QtGui.QColor("#1e5e26"))
+                font = change_item.font()
+                font.setBold(True)
+                change_item.setFont(font)
+            self.table.setItem(row, 7, change_item)
 
     def _register_hospital(self) -> None:
         hospital_name = self.hospital_name_edit.text().strip()
@@ -520,12 +736,11 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
             self._registration_result = registration
             output_warning = ""
             try:
-                refresh_dashboard(repository, self.target_dir, registered_products=self.registered_products)
+                refresh_dashboard(repository, self.target_dir)
                 generate_outputs(
                     repository,
                     self.target_dir,
                     MockProvider(),
-                    registered_products=self.registered_products,
                     reuse_summaries=True,
                 )
             except OSError:
@@ -537,9 +752,16 @@ class HospitalChannelSearchDialog(QtWidgets.QDialog):
             repository.close()
 
         action_label = "신규 등록" if registration.created else "기존 병원 업데이트"
+        if registration.existing_channel_count > 0:
+            channel_summary = (
+                f"신규 채널 {registration.added_channel_count}개 · "
+                f"기존 유지 {registration.existing_channel_count}개"
+            )
+        else:
+            channel_summary = f"공식 채널 {registration.registered_channel_count}개"
         self.status_label.setText(
             f"{registration.hospital.hospital_name} {action_label} 완료 "
-            f"(ID: {registration.hospital.hospital_id} · 공식 채널 {registration.registered_channel_count}개 · "
+            f"(ID: {registration.hospital.hospital_id} · {channel_summary} · "
             f"확인 필요 후보 {registration.pending_candidate_count}개) · 대시보드·위키·엑셀을 갱신했습니다."
             f"{output_warning}"
         )
