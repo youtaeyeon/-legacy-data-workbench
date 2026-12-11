@@ -6,7 +6,7 @@ from datetime import date
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from hospital_marketing.ai.mock import MockProvider
 from hospital_marketing.channel_discovery import (
@@ -339,7 +339,7 @@ def test_hospital_channel_search_dialog_requires_a_name():
     dialog.close()
 
 
-def test_main_window_direct_registration_works_without_excel_or_product_keywords(tmp_path):
+def test_popup_direct_registration_works_without_excel_or_product_keywords(tmp_path):
     _app()
     target = tmp_path / "target"
     settings = SettingsStore(tmp_path / "settings.json")
@@ -352,14 +352,19 @@ def test_main_window_direct_registration_works_without_excel_or_product_keywords
         product_keywords=(),
     ))
     window = MainWindow(settings, object())
-    window.hospital_name_edit.setText("직접등록의원")
-    window.hospital_region_edit.setText("대전 서구")
-    window.hospital_address_edit.setText("대전광역시 서구 둔산로 55")
+    assert not hasattr(window, "hospital_name_edit")
+    assert not hasattr(window, "hospital_region_edit")
+    assert not hasattr(window, "hospital_address_edit")
+    assert not hasattr(window, "hospital_register_button")
 
-    window.hospital_register_button.click()
+    dialog = HospitalChannelSearchDialog(MockProvider(), "", target_dir=target, parent=window)
+    dialog.hospital_name_edit.setText("직접등록의원")
+    dialog.region_edit.setText("대전 서구")
+    dialog.address_edit.setText("대전광역시 서구 둔산로 55")
+    dialog.register_button.click()
 
-    assert "신규 등록 완료" in window.status_label.text()
-    assert window.open_dashboard_button.isEnabled()
+    assert dialog.registration_result is not None
+    assert "신규 등록 완료" in dialog.status_label.text()
     assert (target / "dashboard" / "index.html").is_file()
     repository = Repository(target / "data" / "app.db")
     repository.initialize()
@@ -369,10 +374,11 @@ def test_main_window_direct_registration_works_without_excel_or_product_keywords
     assert hospitals[0].region == "대전 서구"
     assert hospitals[0].address == "대전광역시 서구 둔산로 55"
     repository.close()
+    dialog.close()
     window.close()
 
 
-def test_main_window_opens_hospital_name_search_with_region_address_and_target(tmp_path, monkeypatch):
+def test_main_window_always_opens_discovery_popup_even_with_empty_hospital_info(tmp_path, monkeypatch):
     _app()
     target = tmp_path / "target"
     settings = SettingsStore(tmp_path / "settings.json")
@@ -382,6 +388,7 @@ def test_main_window_opens_hospital_name_search_with_region_address_and_target(t
     class FakeDialog:
         def __init__(self, provider, hospital_name, *, region="", address="", target_dir=None, registered_products=(), parent=None):
             opened.append((provider, hospital_name, region, address, target_dir, registered_products, parent))
+            self.hospital_name_edit = QtWidgets.QLineEdit("목업 병원")
             self.candidates = (object(), object())
             self.search_result = None
             self.registration_result = None
@@ -395,18 +402,265 @@ def test_main_window_opens_hospital_name_search_with_region_address_and_target(t
 
     monkeypatch.setattr(main_window_module, "HospitalChannelSearchDialog", FakeDialog)
     window = MainWindow(settings, object())
-    window.hospital_name_edit.setText("목업 병원")
-    window.hospital_region_edit.setText("서울 강남구")
-    window.hospital_address_edit.setText("서울특별시 강남구 테헤란로 101")
 
     window.hospital_discovery_button.click()
 
     assert isinstance(opened[0][0], MockProvider)
-    assert opened[0][1:5] == ("목업 병원", "서울 강남구", "서울특별시 강남구 테헤란로 101", target)
-    assert opened[0][5] == ()
-    assert opened[1:] == ["started", "executed"]
+    assert opened[0][1:5] == ("", "", "", target)
+    assert opened[1:] == ["executed"]
     assert "후보 2개" in window.status_label.text()
     window.close()
+
+
+def test_popup_labels_and_inputs_stay_black_under_dark_system_palette():
+    _app()
+    dialog = HospitalChannelSearchDialog(MockProvider(), "목업 병원", region="서울 강남구", address="테헤란로 101")
+    dark_palette = QtGui.QPalette(dialog.palette())
+    dark_palette.setColor(QtGui.QPalette.ColorRole.WindowText, QtGui.QColor("white"))
+    dark_palette.setColor(QtGui.QPalette.ColorRole.Text, QtGui.QColor("white"))
+    dialog.setPalette(dark_palette)
+    dialog.show()
+    _app().processEvents()
+
+    for label in (dialog.hospital_name_label, dialog.region_label, dialog.address_label):
+        assert "color: #000000" in label.styleSheet()
+        assert label.palette().color(label.foregroundRole()) == QtGui.QColor("black")
+    for edit in (dialog.hospital_name_edit, dialog.region_edit, dialog.address_edit):
+        assert "color: #000000" in edit.styleSheet()
+        assert edit.palette().color(QtGui.QPalette.ColorRole.Text) == QtGui.QColor("black")
+    dialog.close()
+
+
+def test_search_progress_bar_prevents_duplicate_clicks_and_hides_on_success_failure_and_cancel(tmp_path):
+    from threading import Event
+
+    _app()
+    target = tmp_path / "target"
+    started = Event()
+    release = Event()
+    mode = {"behavior": "success", "calls": 0}
+
+    class ControlledProvider:
+        def discover_channels(self, _hospital):
+            mode["calls"] += 1
+            started.set()
+            assert release.wait(5)
+            if mode["behavior"] == "fail":
+                raise ProviderRequestError("오프라인 목업 검색 실패")
+            return json.dumps({
+                "status": "found",
+                "channels": [
+                    {
+                        "platform": "홈페이지",
+                        "channel_name": "목업의원 공식 홈페이지",
+                        "url": "https://controlled.example.test",
+                        "evidence": "홈페이지 하단 주소 일치",
+                        "confidence": 0.95,
+                    },
+                ],
+            }, ensure_ascii=False)
+
+    dialog = HospitalChannelSearchDialog(ControlledProvider(), "진행표시병원", target_dir=target)
+    dialog.show()
+    _app().processEvents()
+    assert not dialog.search_progress.isVisible()
+    assert not dialog.search_progress_label.isVisible()
+
+    # 1) Success + duplicate-click guard while running
+    dialog.search_button.click()
+    assert started.wait(2)
+    _app().processEvents()
+    assert dialog.search_progress.isVisible()
+    assert dialog.search_progress.minimum() == 0
+    assert dialog.search_progress.maximum() == 0
+    assert dialog.search_progress_label.isVisible()
+    assert "검색 중" in dialog.search_progress_label.text()
+    assert not dialog.search_button.isEnabled()
+    dialog.start_search()
+    dialog.search_button.click()
+    assert mode["calls"] == 1
+    release.set()
+    _wait_for_search(dialog)
+    assert not dialog.search_progress.isVisible()
+    assert not dialog.search_progress_label.isVisible()
+    assert dialog.search_button.isEnabled()
+    assert dialog.search_result.status == SEARCH_STATUS_FOUND
+
+    # 2) Failure hides progress bar
+    started.clear()
+    release.clear()
+    mode["behavior"] = "fail"
+    dialog.search_button.click()
+    assert started.wait(2)
+    _app().processEvents()
+    assert dialog.search_progress.isVisible()
+    release.set()
+    _wait_for_search(dialog)
+    assert not dialog.search_progress.isVisible()
+    assert not dialog.search_progress_label.isVisible()
+    assert dialog.search_result.status == SEARCH_STATUS_FAILED
+
+    # 3) Cancel hides progress bar
+    started.clear()
+    release.clear()
+    mode["behavior"] = "success"
+    dialog.search_button.click()
+    assert started.wait(2)
+    _app().processEvents()
+    assert dialog.search_progress.isVisible()
+    dialog.cancel_button.click()
+    release.set()
+    _wait_for_search(dialog)
+    assert not dialog.search_progress.isVisible()
+    assert not dialog.search_progress_label.isVisible()
+    assert dialog.result_status_badge.text() == "검색 취소"
+    dialog.close()
+
+
+def test_research_distinguishes_new_vs_existing_channels_and_avoids_duplicates(tmp_path):
+    _app()
+    target = tmp_path / "target"
+
+    class FirstSearchProvider:
+        def discover_channels(self, _hospital):
+            return json.dumps({
+                "status": "found",
+                "channels": [
+                    {
+                        "platform": "홈페이지",
+                        "channel_name": "재탐색의원 공식 홈페이지",
+                        "url": "https://research-clinic.example.test/",
+                        "evidence": "하단 주소 일치",
+                        "confidence": 0.95,
+                    },
+                    {
+                        "platform": "유튜브",
+                        "channel_name": "재탐색의원 TV",
+                        "url": "https://www.youtube.com/@research_clinic",
+                        "evidence": "홈페이지 링크 일치",
+                        "confidence": 0.92,
+                    },
+                ],
+            }, ensure_ascii=False)
+
+    first_dialog = HospitalChannelSearchDialog(
+        FirstSearchProvider(),
+        "재탐색의원",
+        region="서울 강남구",
+        address="서울특별시 강남구 테헤란로 202",
+        target_dir=target,
+    )
+    first_dialog.start_search()
+    _wait_for_search(first_dialog)
+    first_dialog.register_button.click()
+    original_id = first_dialog.registration_result.hospital.hospital_id
+    first_dialog.close()
+
+    class ReSearchProvider:
+        def discover_channels(self, _hospital):
+            return json.dumps({
+                "status": "found",
+                "channels": [
+                    {
+                        "platform": "홈페이지",
+                        "channel_name": "재탐색의원 공식 홈페이지",
+                        "url": "https://RESEARCH-CLINIC.EXAMPLE.TEST",
+                        "evidence": "하단 주소 일치",
+                        "confidence": 0.95,
+                    },
+                    {
+                        "platform": "인스타그램",
+                        "channel_name": "재탐색의원 공식 인스타그램",
+                        "url": "https://instagram.com/research_clinic",
+                        "evidence": "프로필 주소·대표번호 일치",
+                        "confidence": 0.91,
+                    },
+                ],
+            }, ensure_ascii=False)
+
+    second_dialog = HospitalChannelSearchDialog(
+        ReSearchProvider(),
+        "재탐색의원",
+        region="서울 강남구",
+        target_dir=target,
+    )
+    second_dialog.start_search()
+    _wait_for_search(second_dialog)
+
+    # Search alone does not save into DB until confirmed.
+    repository = Repository(target / "data" / "app.db")
+    repository.initialize()
+    assert len(repository.list_hospitals()) == 1
+    assert len(repository.list_channels(original_id)) == 2
+    repository.close()
+
+    assert second_dialog.table.item(0, 7).text() == "기존 채널"
+    assert second_dialog.table.item(1, 7).text() == "새 채널"
+    assert "새 채널 1개" in second_dialog.status_label.text()
+    assert "기존 채널 1개" in second_dialog.status_label.text()
+    assert not second_dialog.existing_channels_label.isHidden()
+
+    # Confirming updates the same hospital, preserves existing channels without duplicates, and adds only the new one.
+    second_dialog.register_button.click()
+    assert second_dialog.registration_result is not None
+    assert second_dialog.registration_result.created is False
+    assert second_dialog.registration_result.hospital.hospital_id == original_id
+    assert second_dialog.registration_result.added_channel_count == 1
+    assert second_dialog.registration_result.existing_channel_count == 1
+
+    # Confirming again adds zero duplicates.
+    second_dialog.register_button.click()
+    assert second_dialog.registration_result.added_channel_count == 0
+    assert second_dialog.registration_result.existing_channel_count == 2
+
+    repository = Repository(target / "data" / "app.db")
+    repository.initialize()
+    assert len(repository.list_hospitals()) == 1
+    channels = repository.list_channels(original_id)
+    assert len(channels) == 3
+    assert {channel.platform for channel in channels} == {"홈페이지", "유튜브", "인스타그램"}
+    repository.close()
+    second_dialog.close()
+
+
+def test_research_failure_or_not_found_preserves_already_confirmed_channels(tmp_path):
+    _app()
+    target = tmp_path / "target"
+    repository = Repository(target / "data" / "app.db")
+    repository.initialize()
+    registration = register_hospital_with_channels(
+        repository,
+        hospital_name="보존의원",
+        region="서울 서초구",
+        confirmed_channels=[
+            ChannelCandidate("홈페이지", "보존의원", "https://preserve.example.test", "공식 사이트", 0.95),
+            ChannelCandidate("유튜브", "보존의원 TV", "https://youtube.com/@preserve", "홈페이지 링크", 0.9),
+        ],
+    )
+    hospital_id = registration.hospital.hospital_id
+    repository.close()
+
+    class NotFoundProvider:
+        def discover_channels(self, _hospital):
+            return json.dumps({"status": "not_found", "channels": []}, ensure_ascii=False)
+
+    class FailingProvider:
+        def discover_channels(self, _hospital):
+            raise ProviderRequestError("검색 실패 목업")
+
+    for provider in (NotFoundProvider(), FailingProvider()):
+        dialog = HospitalChannelSearchDialog(provider, "보존의원", region="서울 서초구", target_dir=target)
+        dialog.start_search()
+        _wait_for_search(dialog)
+        assert "기존 확인 채널 2개" in dialog.status_label.text()
+        dialog.register_button.click()
+        dialog.close()
+
+    repository = Repository(target / "data" / "app.db")
+    repository.initialize()
+    assert len(repository.list_hospitals()) == 1
+    assert len(repository.list_channels(hospital_id)) == 2
+    repository.close()
 
 
 def test_offline_mock_search_and_partial_restriction_never_touch_network(tmp_path, monkeypatch):

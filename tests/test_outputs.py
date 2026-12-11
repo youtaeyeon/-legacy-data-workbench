@@ -9,7 +9,11 @@ from openpyxl import load_workbook
 from hospital_marketing.ai.mock import MockProvider
 from hospital_marketing.domain import Channel, ContentItem, ContentScript, EquipmentDelivery, Hospital, MarketingMaterial
 from hospital_marketing.outputs.generate import generate_outputs
-from hospital_marketing.outputs.dashboard import refresh_dashboard, render_dashboard
+from hospital_marketing.outputs.dashboard import (
+    refresh_dashboard,
+    render_dashboard,
+    render_dashboard_for_target,
+)
 from hospital_marketing.repository import Repository
 from hospital_marketing.report import ImportReport
 
@@ -627,3 +631,69 @@ def test_dashboard_review_state_survives_regeneration_and_channel_restore(tmp_pa
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
         del page
         repository.close()
+
+
+def test_empty_dashboard_renders_clear_empty_state_and_clean_sidebar_in_browser(tmp_path, monkeypatch):
+    monkeypatch.setenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox")
+    from PySide6 import QtCore, QtWidgets
+    from PySide6.QtWebEngineCore import QWebEnginePage
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    page = QWebEnginePage()
+    target = tmp_path / "target"
+    repository = Repository(target / "data" / "app.db")
+    repository.initialize()
+    repository.close()
+
+    try:
+        dashboard, count = render_dashboard_for_target(target)
+        assert count == 0
+        html = dashboard.read_text(encoding="utf-8")
+        assert '<div class="brand">병원 마케팅<br>대시보드</div>' in html
+        for emoji in ("🏥", "▦", "♧", "◎", "▤", "✦", "✍️"):
+            assert emoji not in html
+
+        _load_dashboard_in_browser(app, page, dashboard)
+        _run_dashboard_javascript(app, page, "document.startViewTransition = undefined; true")
+
+        initial = json.loads(
+            _run_dashboard_javascript(
+                app,
+                page,
+                """
+                JSON.stringify({
+                    emptyVisible: !document.getElementById('empty-dashboard-state').hidden,
+                    emptyText: document.getElementById('empty-dashboard-state').textContent,
+                    brandHtml: document.querySelector('.brand').innerHTML,
+                    menuTexts: [...document.querySelectorAll('.side-link')].map(node => node.textContent),
+                    railText: document.getElementById('timeline').textContent,
+                })
+                """,
+            )
+        )
+        assert initial["emptyVisible"] is True
+        assert "저장된 병원 조사 데이터가 없습니다" in initial["emptyText"]
+        assert initial["brandHtml"] == "병원 마케팅<br>대시보드"
+        assert initial["menuTexts"] == ["대시보드", "병원 관리", "SNS 채널", "수집 콘텐츠", "AI 분석", "콘텐츠 제작"]
+        assert "저장된 병원 조사 데이터가 없습니다" in initial["railText"]
+
+        _run_dashboard_javascript(app, page, "document.querySelector('[data-view=\"hospitals\"]').click(); true")
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(app, page, "!document.getElementById('hospital-management').hidden"),
+        )
+        hospitals_text = _run_dashboard_javascript(app, page, "document.getElementById('hospitals').textContent")
+        assert "저장된 병원 조사 데이터가 없습니다" in hospitals_text
+
+        _run_dashboard_javascript(app, page, "document.querySelector('[data-view=\"channels\"]').click(); true")
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(app, page, "!document.getElementById('global-panel').hidden"),
+        )
+        channels_text = _run_dashboard_javascript(app, page, "document.getElementById('global-panel').textContent")
+        assert "저장된 병원 조사 데이터가 없습니다" in channels_text
+    finally:
+        page.deleteLater()
+        app.processEvents()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        del page

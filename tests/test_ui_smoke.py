@@ -349,14 +349,38 @@ def test_open_dashboard_uses_injected_open_handler(tmp_path):
     assert opened == [dashboard]
 
 
-@pytest.mark.parametrize("html", ["<html></html>", '<meta name="generator" content="hospital-marketing 0.0.0">'])
-def test_open_dashboard_warns_for_legacy_or_different_version(tmp_path, monkeypatch, html):
+@pytest.mark.parametrize("create_empty_db", [False, True])
+def test_open_dashboard_replaces_stale_example_html_with_empty_state_when_db_is_empty(tmp_path, create_empty_db):
+    import json
+    from hospital_marketing.repository import Repository
+    from hospital_marketing.version import APP_VERSION
+
     _app()
     dashboard = tmp_path / "dashboard" / "index.html"
     dashboard.parent.mkdir(parents=True)
-    dashboard.write_text(html, encoding="utf-8")
-    opened, messages = [], []
-    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda _parent, title, text: messages.append((title, text)))
+    dashboard.write_text("<html><body>이전 데이터베이스 예시 병원</body></html>", encoding="utf-8")
+    (dashboard.parent / "data.js").write_text(
+        'window.__DASHBOARD_DATA__ = {"hospitals":[{"hospital_name":"이전 목업 병원"}]};',
+        encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+    reports.mkdir(parents=True)
+    (reports / "last-import.json").write_text(
+        json.dumps({
+            "inserted_count": 3,
+            "updated_count": 0,
+            "unchanged_count": 0,
+            "inserted_hospital_ids": ["OLD-001"],
+            "updated_hospital_ids": [],
+        }),
+        encoding="utf-8",
+    )
+    if create_empty_db:
+        repository = Repository(tmp_path / "data" / "app.db")
+        repository.initialize()
+        repository.close()
+
+    opened = []
     settings = SettingsStore(tmp_path / "settings.json")
     settings.save(AppSettings(target_dir=tmp_path))
     window = MainWindow(settings, FakeWorkflow(dashboard), open_path=opened.append)
@@ -364,7 +388,53 @@ def test_open_dashboard_warns_for_legacy_or_different_version(tmp_path, monkeypa
     window.open_dashboard_button.click()
 
     assert opened == [dashboard]
-    assert messages == [("이전 버전 대시보드", "이전 버전에서 만든 대시보드입니다. 위키를 다시 생성하면 새 화면으로 바뀝니다.")]
+    html = dashboard.read_text(encoding="utf-8")
+    data_js = (dashboard.parent / "data.js").read_text(encoding="utf-8")
+    payload = json.loads(data_js.split("=", 1)[1].strip().removesuffix(";"))
+    assert f'<meta name="generator" content="hospital-marketing {APP_VERSION}">' in html
+    assert "이전 데이터베이스 예시 병원" not in html
+    assert "이전 목업 병원" not in data_js
+    assert payload["hospitals"] == []
+    assert payload["import_summary"] is None
+    assert "저장된 병원 조사 데이터가 없습니다" in html
+    assert "빈 상태 대시보드" in window.status_label.text()
+    window.close()
+
+
+def test_open_dashboard_renders_current_real_db_data_and_preserves_it(tmp_path):
+    import json
+    from hospital_marketing.domain import Channel, Hospital
+    from hospital_marketing.repository import Repository
+
+    _app()
+    repository = Repository(tmp_path / "data" / "app.db")
+    repository.initialize()
+    repository.upsert_hospital(Hospital("REAL-001", "실제 조사 병원", "서울 강남구"))
+    repository.add_channel(Channel("REAL-001", "홈페이지", "실제 병원 홈페이지", "https://real-clinic.example.test"))
+    repository.close()
+
+    dashboard = tmp_path / "dashboard" / "index.html"
+    dashboard.parent.mkdir(parents=True)
+    dashboard.write_text("<html><body>남아 있던 이전 예시 HTML</body></html>", encoding="utf-8")
+
+    opened = []
+    settings = SettingsStore(tmp_path / "settings.json")
+    settings.save(AppSettings(target_dir=tmp_path))
+    window = MainWindow(settings, FakeWorkflow(dashboard), open_path=opened.append)
+
+    window.open_dashboard_button.click()
+
+    assert opened == [dashboard]
+    html = dashboard.read_text(encoding="utf-8")
+    payload = json.loads((dashboard.parent / "data.js").read_text(encoding="utf-8").split("=", 1)[1].strip().removesuffix(";"))
+    assert "남아 있던 이전 예시 HTML" not in html
+    assert [item["hospital_name"] for item in payload["hospitals"]] == ["실제 조사 병원"]
+
+    verify_repo = Repository(tmp_path / "data" / "app.db")
+    verify_repo.initialize()
+    assert verify_repo.get_hospital("REAL-001").hospital_name == "실제 조사 병원"
+    assert [c.url for c in verify_repo.list_channels("REAL-001")] == ["https://real-clinic.example.test"]
+    verify_repo.close()
     window.close()
 
 
@@ -479,7 +549,10 @@ def test_main_window_hides_product_keyword_management(tmp_path):
     )
 
     assert not hasattr(window, "product_keywords_button")
+    assert not hasattr(window, "_open_product_keywords")
     assert all(button.text() != "검색 단어 관리" for button in window.findChildren(QtWidgets.QPushButton))
+    assert all("검색 단어" not in action.text() for action in window.findChildren(QtGui.QAction))
+    assert window.menuBar().actions() == []
     window.close()
 
 

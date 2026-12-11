@@ -142,6 +142,29 @@ class HospitalRegistrationResult:
     created: bool
     registered_channel_count: int = 0
     pending_candidate_count: int = 0
+    added_channel_count: int = 0
+    existing_channel_count: int = 0
+
+
+@dataclass(frozen=True)
+class CandidateComparison:
+    candidate: ChannelCandidate
+    is_existing: bool
+    existing_channel: Channel | None = None
+
+
+@dataclass(frozen=True)
+class ChannelSearchComparison:
+    items: tuple[CandidateComparison, ...]
+    unmatched_existing_channels: tuple[Channel, ...]
+
+    @property
+    def new_candidates(self) -> tuple[ChannelCandidate, ...]:
+        return tuple(item.candidate for item in self.items if not item.is_existing)
+
+    @property
+    def existing_candidates(self) -> tuple[ChannelCandidate, ...]:
+        return tuple(item.candidate for item in self.items if item.is_existing)
 
 
 def _extract_json_object(response: str) -> dict:
@@ -453,6 +476,51 @@ def _normalize_text(value: str | None) -> str:
     return " ".join((value or "").split()).casefold()
 
 
+def normalize_channel_url(url: str) -> str:
+    raw = url.strip()
+    parsed = urlsplit(raw)
+    if not parsed.scheme or not parsed.hostname:
+        return raw.rstrip("/").casefold()
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname.lower().rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    port = parsed.port
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = host if (port is None or default_port) else f"{host}:{port}"
+    path = parsed.path.rstrip("/")
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{scheme}://{netloc}{path}{query}"
+
+
+def compare_candidates_with_existing(
+    candidates: Sequence[ChannelCandidate],
+    existing_channels: Sequence[Channel],
+) -> ChannelSearchComparison:
+    existing_by_url: dict[str, Channel] = {}
+    for channel in existing_channels:
+        key = normalize_channel_url(channel.url)
+        existing_by_url.setdefault(key, channel)
+
+    matched_keys: set[str] = set()
+    items: list[CandidateComparison] = []
+    for candidate in candidates:
+        key = normalize_channel_url(candidate.url)
+        matched = existing_by_url.get(key)
+        if matched is not None:
+            matched_keys.add(key)
+            items.append(CandidateComparison(candidate=candidate, is_existing=True, existing_channel=matched))
+        else:
+            items.append(CandidateComparison(candidate=candidate, is_existing=False, existing_channel=None))
+
+    unmatched = tuple(
+        channel
+        for channel in existing_channels
+        if normalize_channel_url(channel.url) not in matched_keys
+    )
+    return ChannelSearchComparison(items=tuple(items), unmatched_existing_channels=unmatched)
+
+
 def _clean_optional_text(value: str | None) -> str | None:
     cleaned = " ".join((value or "").split())
     return cleaned or None
@@ -496,7 +564,7 @@ def match_existing_hospitals(
             hospital for hospital in same_name
             if _normalize_text(hospital.region) == in_region
         ]
-        if len(region_matches) == 1 and not _normalize_text(region_matches[0].address):
+        if len(region_matches) == 1:
             exact_candidates.append(region_matches[0])
         elif len(region_matches) > 1:
             return HospitalMatchResult(None, same_name, True)
@@ -604,24 +672,54 @@ def register_hospital_with_channels(
                 repository.upsert_hospital(target_hospital)
                 created = True
 
-        registered_channels = 0
+        existing_channels = repository.list_channels(target_hospital.hospital_id)
+        existing_channel_keys = {normalize_channel_url(channel.url) for channel in existing_channels}
+        existing_pending_rows = repository.list_channel_candidates(target_hospital.hospital_id, "pending")
+        existing_pending_by_key: dict[str, list[int]] = {}
+        for row in existing_pending_rows:
+            existing_pending_by_key.setdefault(normalize_channel_url(row["url"]), []).append(int(row["id"]))
+
+        added_channels = 0
+        existing_channel_matches = 0
+        seen_confirmed_keys: set[str] = set()
         for candidate in validated_confirmed:
-            repository.add_channel(Channel(
-                target_hospital.hospital_id,
-                candidate.platform,
-                candidate.channel_name,
-                candidate.url,
-            ))
-            registered_channels += 1
+            key = normalize_channel_url(candidate.url)
+            if key in seen_confirmed_keys:
+                continue
+            seen_confirmed_keys.add(key)
+            if key in existing_channel_keys:
+                existing_channel_matches += 1
+            else:
+                repository.add_channel(Channel(
+                    target_hospital.hospital_id,
+                    candidate.platform,
+                    candidate.channel_name,
+                    candidate.url,
+                ))
+                existing_channel_keys.add(key)
+                added_channels += 1
+            for candidate_id in existing_pending_by_key.pop(key, ()):
+                repository.set_channel_candidate_status(candidate_id, "approved")
 
         pending_saved = 0
         if validated_pending:
             service = ChannelDiscoveryService(repository)
-            pending_saved = len(service.save_candidates(target_hospital.hospital_id, list(validated_pending)))
+            unique_pending: list[ChannelCandidate] = []
+            seen_pending_keys = set(existing_channel_keys) | set(existing_pending_by_key)
+            for candidate in validated_pending:
+                key = normalize_channel_url(candidate.url)
+                if key in seen_pending_keys:
+                    continue
+                seen_pending_keys.add(key)
+                unique_pending.append(candidate)
+            if unique_pending:
+                pending_saved = len(service.save_candidates(target_hospital.hospital_id, unique_pending))
 
     return HospitalRegistrationResult(
         hospital=target_hospital,
         created=created,
-        registered_channel_count=registered_channels,
+        registered_channel_count=added_channels,
         pending_candidate_count=pending_saved,
+        added_channel_count=added_channels,
+        existing_channel_count=existing_channel_matches,
     )
