@@ -394,3 +394,236 @@ def test_dashboard_data_version_changes_only_when_payload_changes(tmp_path):
     assert first["data_version"] == same["data_version"]
     assert changed["data_version"] != first["data_version"]
     repository.close()
+
+
+def _wait_for_dashboard_condition(app, condition, *, timeout=10):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if condition():
+            return
+        time.sleep(0.01)
+    raise AssertionError("dashboard browser condition timed out")
+
+
+def _run_dashboard_javascript(app, page, script, *, timeout=10):
+    values = []
+    page.runJavaScript(script, values.append)
+    _wait_for_dashboard_condition(app, lambda: bool(values), timeout=timeout)
+    return values[0]
+
+
+def _load_dashboard_in_browser(app, page, dashboard):
+    from PySide6 import QtCore
+
+    html = dashboard.read_text(encoding="utf-8")
+    data_js = (dashboard.parent / "data.js").read_text(encoding="utf-8")
+    html = html.replace('<script src="data.js"></script>', f"<script>{data_js}</script>")
+    loaded = []
+
+    def on_load_finished(ok):
+        loaded.append(ok)
+
+    page.loadFinished.connect(on_load_finished)
+    page.setHtml(html, QtCore.QUrl("http://127.0.0.1/"))
+    _wait_for_dashboard_condition(app, lambda: bool(loaded))
+    page.loadFinished.disconnect(on_load_finished)
+    assert loaded[-1] is True
+
+
+def test_dashboard_review_state_survives_regeneration_and_channel_restore(tmp_path, monkeypatch):
+    monkeypatch.setenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox")
+    from PySide6 import QtCore, QtWidgets
+    from PySide6.QtWebEngineCore import QWebEnginePage
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    page = QWebEnginePage()
+    repository = _repository(tmp_path)
+    second_channel = Channel("MOCK-001", "Instagram", "목업 채널 2", "https://example.test/channel-2")
+    repository.add_channel(second_channel)
+    dashboard = tmp_path / "target" / "dashboard" / "index.html"
+
+    try:
+        render_dashboard(repository, dashboard)
+        _load_dashboard_in_browser(app, page, dashboard)
+        _run_dashboard_javascript(
+            app,
+            page,
+            "localStorage.clear(); document.startViewTransition = undefined; true",
+        )
+        _run_dashboard_javascript(
+            app,
+            page,
+            "document.querySelector('[data-view=\\\"hospitals\\\"]').click(); true",
+        )
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(
+                app, page, "document.querySelectorAll('#hospitals .hospital-row:not(.hospital-head)').length"
+            ) == 1,
+        )
+        _run_dashboard_javascript(
+            app,
+            page,
+            "document.querySelector('#hospitals .hospital-row:not(.hospital-head)').click(); true",
+        )
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(app, page, "Boolean(document.getElementById('review-summary-input'))"),
+        )
+
+        saved_state = _run_dashboard_javascript(
+            app,
+            page,
+            """
+            (() => {
+                const setValue = (id, value) => {
+                    const input = document.getElementById(id);
+                    input.value = value;
+                    input.dispatchEvent(new Event('input', {bubbles: true}));
+                };
+                setValue('review-summary-input', '담당자 요약');
+                setValue('planning-memo-input', '다음 분기 기획 메모');
+                const status = document.getElementById('review-status-input');
+                status.value = 'approved';
+                status.dispatchEvent(new Event('change', {bubbles: true}));
+                [...document.querySelectorAll('#review-panel button')]
+                    .find(button => button.textContent === '검토 내용 저장')
+                    .click();
+                return localStorage.getItem('hospital-marketing-review-v1');
+            })()
+            """,
+        )
+        saved_state = json.loads(saved_state)
+        assert saved_state["MOCK-001"] == {
+            "summary": "담당자 요약",
+            "planning_memo": "다음 분기 기획 메모",
+            "review_status": "approved",
+            "excluded_channels": [],
+        }
+
+        excluded_state = _run_dashboard_javascript(
+            app,
+            page,
+            """
+            (() => {
+                const button = document.querySelector('.review-channel-row .btn');
+                button.click();
+                return JSON.stringify({
+                    stored: JSON.parse(localStorage.getItem('hospital-marketing-review-v1')),
+                    detailChannels: document.querySelectorAll('#tab-panel .channel').length,
+                    reviewButtons: [...document.querySelectorAll('.review-channel-row .btn')]
+                        .map(item => item.textContent),
+                });
+            })()
+            """,
+        )
+        excluded_state = json.loads(excluded_state)
+        assert excluded_state["stored"]["MOCK-001"]["excluded_channels"] == ["https://example.test/channel"]
+        assert excluded_state["detailChannels"] == 1
+        assert excluded_state["reviewButtons"] == ["복원", "잘못 연결된 채널 제외"]
+
+        _run_dashboard_javascript(app, page, "document.getElementById('back-list').click(); true")
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(app, page, "!document.getElementById('hospital-list').hidden"),
+        )
+        list_values = json.loads(
+            _run_dashboard_javascript(
+                app,
+                page,
+                "JSON.stringify([...document.querySelector('#hospitals .hospital-row:not(.hospital-head)').children].map(item => item.textContent))",
+            )
+        )
+        assert list_values[4] == "1"
+
+        outputs = generate_outputs(repository, tmp_path / "outputs-after-exclusion", MockProvider())
+        markdown = outputs.markdown_files[0].read_text(encoding="utf-8")
+        assert "목업 채널" in markdown and "목업 채널 2" in markdown
+        workbook = load_workbook(outputs.excel, data_only=False)
+        channel_rows = list(workbook["Channels"].iter_rows(min_row=2, values_only=True))
+        assert {row[3] for row in channel_rows} == {
+            "https://example.test/channel",
+            "https://example.test/channel-2",
+        }
+
+        # Regenerating the files must not clear the browser-origin review store.
+        render_dashboard(repository, dashboard)
+        _load_dashboard_in_browser(app, page, dashboard)
+        _run_dashboard_javascript(
+            app,
+            page,
+            "document.querySelector('[data-view=\\\"hospitals\\\"]').click(); true",
+        )
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(
+                app, page, "document.querySelectorAll('#hospitals .hospital-row:not(.hospital-head)').length"
+            ) == 1,
+        )
+        _run_dashboard_javascript(
+            app,
+            page,
+            "document.querySelector('#hospitals .hospital-row:not(.hospital-head)').click(); true",
+        )
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(app, page, "Boolean(document.getElementById('review-summary-input'))"),
+        )
+        restored_state = json.loads(
+            _run_dashboard_javascript(
+                app,
+                page,
+                """
+                JSON.stringify({
+                    summary: document.getElementById('review-summary-input').value,
+                    memo: document.getElementById('planning-memo-input').value,
+                    status: document.getElementById('review-status-input').value,
+                    detailChannels: document.querySelectorAll('#tab-panel .channel').length,
+                    reviewButtons: [...document.querySelectorAll('.review-channel-row .btn')]
+                        .map(item => item.textContent),
+                })
+                """,
+            )
+        )
+        assert restored_state == {
+            "summary": "담당자 요약",
+            "memo": "다음 분기 기획 메모",
+            "status": "approved",
+            "detailChannels": 1,
+            "reviewButtons": ["복원", "잘못 연결된 채널 제외"],
+        }
+
+        restored_channels = json.loads(
+            _run_dashboard_javascript(
+                app,
+                page,
+                """
+                (() => {
+                    [...document.querySelectorAll('.review-channel-row .btn')]
+                        .find(button => button.textContent === '복원')
+                        .click();
+                    return JSON.stringify({
+                        stored: JSON.parse(localStorage.getItem('hospital-marketing-review-v1')),
+                        detailChannels: document.querySelectorAll('#tab-panel .channel').length,
+                    });
+                })()
+                """,
+            )
+        )
+        assert restored_channels["stored"]["MOCK-001"]["excluded_channels"] == []
+        assert restored_channels["detailChannels"] == 2
+
+        assert [channel.url for channel in repository.list_channels("MOCK-001")] == [
+            "https://example.test/channel",
+            "https://example.test/channel-2",
+        ]
+        assert repository.get_hospital("MOCK-001").hospital_name == "목업 병원 001"
+    finally:
+        page.deleteLater()
+        app.processEvents()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        del page
+        repository.close()
