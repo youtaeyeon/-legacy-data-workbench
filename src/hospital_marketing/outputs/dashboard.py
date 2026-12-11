@@ -8,7 +8,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..domain import ContentScript, Hospital
+from ..domain import ContentScript, Hospital, PublicMaterial
+from ..public_content import (
+    requires_timestamp_evidence,
+    verified_claims,
+    verified_equipment_usage,
+    verified_evidence_entries,
+)
 from ..repository import Repository
 from ..report import ImportReport
 from ..settings import DEFAULT_PRODUCTS
@@ -22,12 +28,90 @@ def _safe_url(value: str) -> str | None:
     return value.strip()
 
 
+def _temporal(value) -> str:
+    return value.isoformat() if value is not None else ""
+
+
+def _public_material_record(item: PublicMaterial) -> dict:
+    require_timestamp = requires_timestamp_evidence(item.is_video, item.analysis_scope)
+    verified_fields = {
+        field_name: verified_claims(
+            values,
+            field_name,
+            item.evidence,
+            require_timestamp=require_timestamp,
+        )
+        for field_name, values in (
+            ("treatments", item.treatments),
+            ("equipment_introduced", item.equipment_introduced),
+            ("care_methods", item.care_methods),
+            ("consultation_methods", item.consultation_methods),
+            ("reservation_methods", item.reservation_methods),
+            ("topics", item.topics),
+        )
+    }
+    verified_usage = verified_equipment_usage(
+        item.equipment_usage,
+        item.evidence,
+        require_timestamp=require_timestamp,
+    )
+    verified_evidence = verified_evidence_entries(
+        item.evidence,
+        {**verified_fields, "equipment_usage": verified_usage},
+        require_timestamp=require_timestamp,
+    )
+
+    def evidence_record(evidence) -> dict:
+        record = {
+            "category": evidence.category,
+            "source_url": _safe_url(evidence.source_url),
+            "quote": evidence.quote,
+            "start_seconds": evidence.start_seconds,
+            "end_seconds": evidence.end_seconds,
+        }
+        if evidence.claim:
+            record["claim"] = evidence.claim
+        return record
+
+    return {
+        "platform": item.platform,
+        "title": item.title,
+        "url": _safe_url(item.url),
+        "description": item.description,
+        "published_at": _temporal(item.published_at),
+        "checked_at": _temporal(item.checked_at),
+        "channel_url": _safe_url(item.channel_url or ""),
+        "collection_status": item.collection_status,
+        "analysis_status": item.analysis_status,
+        "analysis_scope": item.analysis_scope,
+        "summary": item.summary,
+        "treatments": list(verified_fields["treatments"]),
+        "equipment_introduced": list(verified_fields["equipment_introduced"]),
+        "equipment_usage": [
+            {"equipment_name": usage.equipment_name, "usage_frequency": usage.usage_frequency, "evidence": usage.evidence}
+            for usage in verified_usage
+        ],
+        "care_methods": list(verified_fields["care_methods"]),
+        "consultation_methods": list(verified_fields["consultation_methods"]),
+        "reservation_methods": list(verified_fields["reservation_methods"]),
+        "topics": list(verified_fields["topics"]),
+        "evidence": [
+            evidence_record(evidence)
+            for evidence in verified_evidence
+            if _safe_url(evidence.source_url)
+        ],
+        "analysis_error": item.analysis_error,
+    }
+
+
 def _record(repository: Repository, hospital: Hospital, scripts: dict[str, ContentScript]) -> dict:
     deliveries = repository.list_deliveries(hospital.hospital_id)
     materials = repository.list_materials(hospital.hospital_id)
     channels = repository.list_channels(hospital.hospital_id)
     candidates = repository.list_channel_candidates(hospital.hospital_id, "pending")
     contents = repository.list_contents(hospital.hospital_id)
+    public_materials = repository.list_public_materials(hospital.hospital_id)
+    collection_statuses = repository.list_public_collection_status(hospital.hospital_id)
     scripts_for_hospital = [scripts[item.url] for item in contents if item.url in scripts]
     return {
         "hospital_id": hospital.hospital_id,
@@ -62,6 +146,19 @@ def _record(repository: Repository, hospital: Hospital, scripts: dict[str, Conte
             {"platform": item.platform, "title": item.title, "url": _safe_url(item.url), "matched_product": item.matched_product or "", "published_at": item.published_at.isoformat() if item.published_at else "", "evidence": item.evidence or "", "relevance_status": item.relevance_status, "script_text": scripts[item.url].script_text if item.url in scripts else "", "script_summary": scripts[item.url].summary if item.url in scripts else "", "usage_status": scripts[item.url].usage_status if item.url in scripts else "미활용", "has_script": bool(scripts.get(item.url) and scripts[item.url].script_text)}
             for item in contents if item.relevance_status == "relevant" and _safe_url(item.url)
         ],
+        "public_materials": [
+            _public_material_record(item)
+            for item in public_materials if _safe_url(item.url)
+        ],
+        "public_collection_status": [
+            {
+                "platform": row["platform"],
+                "status": row["status"],
+                "reason": row["reason"],
+                "checked_at": row["checked_at"],
+            }
+            for row in collection_statuses
+        ],
     }
 
 
@@ -92,6 +189,24 @@ const openHospital=(h,source)=>transitionTo(()=>{setViewNow('hospitals');showDet
     live_refresh = '''<style>html.restoring-dashboard *,html.restoring-dashboard *::before,html.restoring-dashboard *::after{animation:none!important;transition:none!important}#data-refresh-notice{position:fixed;right:20px;bottom:20px;z-index:10;padding:10px 16px;border-radius:12px;background:#34354b;color:white;box-shadow:0 5px 20px #34354b33;animation:modal-fade-in .2s ease both}@media(prefers-reduced-motion:reduce){#data-refresh-notice{animation:none}}</style><script>
 (()=>{const stateKey='dashboard-refresh-state',noticeKey='dashboard-refresh-notice',safeStore=(fn)=>{try{return fn()}catch{return null}},save=()=>{const name=document.getElementById('detail-name').textContent,detail=document.getElementById('hospital-detail').hidden?null:window.__DASHBOARD_DATA__.hospitals.find(h=>h.hospital_name===name);const state={view:document.querySelector('.side-link.on')?.dataset.view||'dashboard',hospitalId:detail?.hospital_id||null,tab:document.querySelector('[data-tab].on')?.dataset.tab||'summary',search:document.getElementById('search-filter').value,product:document.getElementById('product-filter').value,platform:document.getElementById('platform-filter').value,x:scrollX,y:scrollY};safeStore(()=>sessionStorage.setItem(stateKey,JSON.stringify(state)))};const restore=()=>{const saved=safeStore(()=>sessionStorage.getItem(stateKey)),notice=safeStore(()=>sessionStorage.getItem(noticeKey));if(saved){safeStore(()=>sessionStorage.removeItem(stateKey));try{const state=JSON.parse(saved);document.documentElement.classList.add('restoring-dashboard');if(state.view)document.querySelector(`[data-view="${state.hospitalId?'hospitals':state.view}"]`)?.click();const search=document.getElementById('search-filter');search.value=state.search||'';search.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('product-filter').value=state.product||'';document.getElementById('platform-filter').value=state.platform||'';document.getElementById('product-filter').dispatchEvent(new Event('change',{bubbles:true}));if(state.hospitalId){const hospital=window.__DASHBOARD_DATA__.hospitals.find(h=>h.hospital_id===state.hospitalId);if(hospital){const row=[...document.querySelectorAll('#hospitals .hospital-row:not(.hospital-head)')].find(r=>r.firstElementChild?.textContent===hospital.hospital_name);row?.click();setTimeout(()=>{if(state.tab)document.querySelector(`[data-tab="${state.tab}"]`)?.click()},500)}}requestAnimationFrame(()=>{scrollTo(state.x||0,state.y||0);document.documentElement.classList.remove('restoring-dashboard')})}catch{document.documentElement.classList.remove('restoring-dashboard')}}if(notice){safeStore(()=>sessionStorage.removeItem(noticeKey));const n=document.createElement('div');n.id='data-refresh-notice';n.textContent=`데이터가 갱신되었습니다 (${notice})`;document.body.append(n);setTimeout(()=>n.remove(),4000)}};restore();let waitingForInput=false;const check=()=>{const script=document.createElement('script');script.src=`data.js?t=${Date.now()}`;script.onload=()=>{script.remove();const latest=window.__DASHBOARD_DATA__;if(latest?.data_version&&latest.data_version!==document.querySelector('script[src="data.js"]').dataset.version){if(document.activeElement?.matches('input,select,textarea')){waitingForInput=true;return}save();safeStore(()=>sessionStorage.setItem(noticeKey,new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})));location.reload()}};script.onerror=()=>script.remove();document.head.append(script)};const initial=window.__DASHBOARD_DATA__;const initialScript=document.querySelector('script[src="data.js"]');if(initialScript)initialScript.dataset.version=initial.data_version||'';setInterval(check,5000);document.addEventListener('click',save,true);document.addEventListener('input',save,true);document.addEventListener('change',save,true);let scrollTimer;addEventListener('scroll',()=>{clearTimeout(scrollTimer);scrollTimer=setTimeout(save,150)});document.addEventListener('blur',()=>{if(waitingForInput&&!document.activeElement?.matches('input,select,textarea')){waitingForInput=false;check()}},true);addEventListener('beforeunload',save)})();
 </script>'''
+    template = template.replace(
+        '<button class="tab" data-tab="materials">제작 자료</button>',
+        '<button class="tab" data-tab="materials">제작 자료</button><button class="tab" data-tab="public">공개 자료 분석</button>',
+    )
+    public_material_renderer = '''fmtSec=v=>{const t=Math.max(0,Math.floor(v)),hh=Math.floor(t/3600),mm=Math.floor((t%3600)/60),ss=t%60,p=n=>String(n).padStart(2,'0');return hh?`${p(hh)}:${p(mm)}:${p(ss)}`:`${p(mm)}:${p(ss)}`},collectionStatusLabel=s=>({available:'수집 가능',access_restricted:'접근 제한',failed:'수집 실패'}[s]||s||'상태 미확인'),renderPublicMaterials=h=>{const wrap=el('div'),items=h.public_materials||[],statuses=h.public_collection_status||[];if(!items.length&&!statuses.length)return el('div','empty','수집된 공개 채널 자료가 없습니다.');if(statuses.length){wrap.append(el('h3','','수집 상태'));const statusGrid=el('div','two');for(const s of statuses){const sc=el('div','channel');sc.append(el('b','',s.platform),el('span',`tag ${s.status==='available'?'green':'orange'}`,collectionStatusLabel(s.status)));if(s.reason)sc.append(el('div','sub',`사유: ${s.reason}`));sc.append(el('div','sub',`수집 상태: ${s.status||'미확인'}${s.checked_at?` · 확인일: ${s.checked_at}`:''}`));statusGrid.append(sc)}wrap.append(statusGrid)}if(!items.length){wrap.append(el('div','empty','수집된 공개 채널 자료가 없습니다.'));return wrap}const table=el('table'),head=el('tr');for(const x of ['자료','플랫폼','게시일','확인일','수집 상태','분석 범위·상태'])head.append(el('th','',x));table.append(head);for(const m of items){const row=el('tr'),title=el('td');title.append(safeLink(m.title,m.url));row.append(title,el('td','',m.platform),el('td','',m.published_at||'날짜 미입력'),el('td','',m.checked_at||'확인일 미입력'),el('td','',collectionStatusLabel(m.collection_status)),el('td','',`${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));table.append(row)}wrap.append(table);for(const m of items){const card=el('article','channel'),titleLine=el('div');titleLine.append(safeLink(m.title,m.url));card.append(titleLine,el('div','sub',`${m.platform} · 게시일 ${m.published_at||'날짜 미입력'} · 확인일 ${m.checked_at||'확인일 미입력'} · 수집 상태 ${collectionStatusLabel(m.collection_status)} (${m.collection_status||'available'}) · 분석 ${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));const urlLine=el('div','sub','원본 URL: ');urlLine.append(safeLink(m.url,m.url));card.append(urlLine,el('div','sub',m.summary||m.description||'자료 요약 없음'));const values=[['주요 치료·시술',m.treatments],['공개 소개 장비',m.equipment_introduced],['진료 방식',m.care_methods],['상담 방식',m.consultation_methods],['예약 방식',m.reservation_methods],['콘텐츠 주제',m.topics]];for(const [label,valuesForLabel] of values)if(valuesForLabel?.length)card.append(el('div','sub',`${label}: ${valuesForLabel.join(', ')}`));if(m.equipment_usage?.length)card.append(el('div','sub',`실제 사용 빈도: ${m.equipment_usage.map(item=>`${item.equipment_name} · ${item.usage_frequency}${item.evidence?` (${item.evidence})`:''}`).join(', ')}`));const validEv=(m.evidence||[]).filter(item=>item.source_url);if(validEv.length){const evBox=el('div','sub');evBox.append(el('b','','근거 출처'));for(const item of validEv){const line=el('div','sub'),ts=item.start_seconds!=null?` · ${fmtSec(item.start_seconds)}${item.end_seconds!=null?`–${fmtSec(item.end_seconds)}`:''}`:'';line.append(document.createTextNode(`${item.category}${ts} · `),safeLink(item.source_url,item.source_url));if(item.quote)line.append(document.createTextNode(` · ${item.quote}`));evBox.append(line)}card.append(evBox)}if(m.analysis_error)card.append(el('div','sub',`분석 안내: ${m.analysis_error}`));wrap.append(card)}return wrap},'''
+    template = template.replace("renderContents=h=>{", public_material_renderer + "renderContents=h=>{")
+    template = template.replace(
+        "else if(tab==='collected')p.append(renderContents(h));else if(tab==='analysis')",
+        "else if(tab==='collected')p.append(renderPublicMaterials(h),renderContents(h));else if(tab==='public')p.append(renderPublicMaterials(h));else if(tab==='analysis')",
+    )
+    template = template.replace(
+        "[['SNS 채널 수',allChannels(h).length],['수집 콘텐츠 수',h.contents.length],",
+        "[['SNS 채널 수',allChannels(h).length],['공개 자료 수',(h.public_materials||[]).length],",
+    )
+    template = template.replace(
+        "const totalChannels=data.reduce((n,h)=>n+allChannels(h).length,0),totalContents=data.reduce((n,h)=>n+h.contents.length,0);",
+        "const totalChannels=data.reduce((n,h)=>n+allChannels(h).length,0),totalContents=data.reduce((n,h)=>n+(h.public_materials||[]).length,0);",
+    )
     template = template.replace("</body>", live_refresh + "</body>")
     return template.replace("__APP_VERSION__", APP_VERSION)
 

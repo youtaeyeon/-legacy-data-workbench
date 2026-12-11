@@ -5,7 +5,13 @@ from urllib.parse import urlsplit
 
 from ..ai.base import AIProvider
 from ..ai.mock import MockProvider
-from ..domain import Channel, ContentItem, EquipmentDelivery, Hospital, MarketingMaterial
+from ..domain import Channel, ContentItem, EquipmentDelivery, Hospital, MarketingMaterial, PublicMaterial
+from ..public_content import (
+    requires_timestamp_evidence,
+    verified_claims,
+    verified_equipment_usage,
+    verified_evidence_entries,
+)
 from .scripts import NOTICE
 
 
@@ -20,6 +26,112 @@ def _safe_url(value: str) -> str | None:
     return value.strip()
 
 
+def _analysis_value(values: tuple[str, ...], *, verified: bool = True) -> str:
+    if not values:
+        return "확인된 항목 없음"
+    if not verified:
+        return "미확인 (근거 없음)"
+    return ", ".join(_text(value) for value in values)
+
+
+def _seconds(value: float | None) -> str:
+    if value is None:
+        return ""
+    total = int(value)
+    hours, remainder = divmod(total, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+
+def _public_material_lines(material: PublicMaterial) -> list[str]:
+    url = _safe_url(material.url)
+    title = f"[{_text(material.title)}]({url})" if url else _text(material.title)
+    require_timestamp = requires_timestamp_evidence(material.is_video, material.analysis_scope)
+    verified_fields = {
+        field_name: verified_claims(
+            values,
+            field_name,
+            material.evidence,
+            require_timestamp=require_timestamp,
+        )
+        for field_name, values in (
+            ("treatments", material.treatments),
+            ("equipment_introduced", material.equipment_introduced),
+            ("care_methods", material.care_methods),
+            ("consultation_methods", material.consultation_methods),
+            ("reservation_methods", material.reservation_methods),
+            ("topics", material.topics),
+        )
+    }
+    verified_usage = verified_equipment_usage(
+        material.equipment_usage,
+        material.evidence,
+        require_timestamp=require_timestamp,
+    )
+    verified_evidence = verified_evidence_entries(
+        material.evidence,
+        {**verified_fields, "equipment_usage": verified_usage},
+        require_timestamp=require_timestamp,
+    )
+
+    def analysis_line(label: str, values: tuple[str, ...], field_name: str) -> str:
+        verified = verified_fields[field_name]
+        if verified:
+            return f"- {label}: {_analysis_value(verified)}"
+        if values:
+            return f"- {label}: 미확인 (근거 없음)"
+        return f"- {label}: 확인된 항목 없음"
+
+    lines = [
+        f"### {title}",
+        "",
+        f"- 플랫폼: {_text(material.platform)}",
+        f"- 게시일: {_text(material.published_at)}",
+        f"- 확인일: {_text(material.checked_at)}",
+        f"- 수집 상태: {_text(material.collection_status)}",
+        f"- 영상 분석 범위: {_text(material.analysis_scope)} · {_text(material.analysis_status)}",
+    ]
+    if material.description:
+        lines.append(f"- 설명: {_text(material.description)}")
+    if material.summary:
+        lines.extend([f"- 요약: {_text(material.summary)}"])
+    for label, field_name, values in (
+        ("주요 치료·시술", "treatments", material.treatments),
+        ("공개 소개 장비", "equipment_introduced", material.equipment_introduced),
+        ("진료 방식", "care_methods", material.care_methods),
+        ("상담 방식", "consultation_methods", material.consultation_methods),
+        ("예약 방식", "reservation_methods", material.reservation_methods),
+        ("콘텐츠 주제", "topics", material.topics),
+    ):
+        lines.append(analysis_line(label, values, field_name))
+    if verified_usage:
+        lines.append("- 실제 사용 빈도 관찰:")
+        lines.extend(
+            f"  - {_text(item.equipment_name)}: {_text(item.usage_frequency)}"
+            + (f" ({_text(item.evidence)})" if item.evidence else "")
+            for item in verified_usage
+        )
+    elif material.equipment_usage:
+        lines.append("- 실제 사용 빈도 관찰: 미확인 (근거 없음)")
+    if material.analysis_error:
+        lines.append(f"- 분석 안내: {_text(material.analysis_error)}")
+    if verified_evidence:
+        lines.append("- 근거:")
+        for evidence in verified_evidence:
+            evidence_url = _safe_url(evidence.source_url)
+            if not evidence_url:
+                continue
+            source = f"[{_text(evidence.category)}]({evidence_url})"
+            timestamp = ""
+            if evidence.start_seconds is not None:
+                timestamp = f" · {_seconds(evidence.start_seconds)}"
+                if evidence.end_seconds is not None:
+                    timestamp += f"–{_seconds(evidence.end_seconds)}"
+            quote = f" · {_text(evidence.quote)}" if evidence.quote else ""
+            lines.append(f"  - {source}{timestamp}{quote}")
+    return lines
+
+
 def render_hospital_markdown(
     hospital: Hospital,
     deliveries: list[EquipmentDelivery],
@@ -31,6 +143,8 @@ def render_hospital_markdown(
     scripts: list[dict] | None = None,
     channel_candidates: list[dict] | None = None,
     hospital_summary: str | None = None,
+    public_materials: list[PublicMaterial] | None = None,
+    collection_statuses: list[dict] | None = None,
 ) -> str:
     provider = provider or MockProvider()
     summary = hospital_summary if hospital_summary is not None else provider.summarize_hospital(hospital)
@@ -82,6 +196,23 @@ def render_hospital_markdown(
             lines.append(f"- {linked_title} · {_text(item.matched_product)} · {_text(item.evidence)}")
     else:
         lines.append("확인된 제품 관련 콘텐츠가 없습니다.")
+    lines.extend(["", "## 공개 채널 자료 분석", ""])
+    public_items = public_materials or []
+    if public_items:
+        for index, material in enumerate(public_items):
+            if index:
+                lines.append("")
+            lines.extend(_public_material_lines(material))
+    else:
+        lines.append("수집된 공개 채널 자료가 없습니다.")
+    statuses = collection_statuses or []
+    if statuses:
+        lines.extend(["", "### 수집 상태", ""])
+        for status in statuses:
+            lines.append(
+                f"- {_text(status['platform'])}: {_text(status['status'])}"
+                + (f" · {_text(status['reason'])}" if status.get("reason") else "")
+            )
     lines.extend(["", "## 스크립트", ""])
     if scripts:
         lines.extend(f"- [{_text(entry['title'])} · {_text(entry['usage_status'])}](../scripts/{entry['path']})" for entry in scripts)

@@ -340,7 +340,7 @@ class SettingsDialog(QtWidgets.QDialog):
             self.mock_mode_checkbox.setChecked(False)
             self.mock_mode_checkbox.setEnabled(False)
         self.mock_mode_checkbox.hide()
-        self.auto_collect_checkbox = QtWidgets.QCheckBox("신규 병원 채널·게시물 자동 수집")
+        self.auto_collect_checkbox = QtWidgets.QCheckBox("신규 병원 채널·공개 자료 자동 수집")
         self.auto_collect_checkbox.setObjectName("auto_collect_hospital_channels_checkbox")
         self.auto_collect_checkbox.setChecked(settings.auto_collect_hospital_channels)
         layout.addWidget(self.auto_collect_checkbox)

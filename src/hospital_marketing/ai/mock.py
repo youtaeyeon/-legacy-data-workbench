@@ -2,7 +2,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 
-from ..domain import ContentItem, Hospital
+from ..domain import ContentItem, Hospital, PublicMaterial
 from .base import RelevanceResult
 from ..settings import DEFAULT_PRODUCTS
 
@@ -73,7 +73,106 @@ class MockProvider:
         return RelevanceResult("irrelevant", None, "제품명이 확인되지 않아 관련 콘텐츠에서 제외")
 
     def discover_channels_and_posts(self, hospital: Hospital) -> str:
-        return '{"channels":[{"platform":"인스타그램","channel_name":"목업 공식 계정","url":"https://instagram.com/mock-hospital","evidence":"가상 목업 병원 채널","confidence":0.9}],"posts":[{"platform":"인스타그램","title":"울트라클리어 목업 병원 소식","url":"https://instagram.com/p/mock-hospital-1","published_at":"2026-11-01","summary":"울트라클리어 가상 목업 게시물입니다. 실제 병원 정보와 무관합니다.","channel_url":"https://instagram.com/mock-hospital"}]}'
+        location_parts = [part.strip() for part in (hospital.region, hospital.address) if part and part.strip()]
+        branch_hash = hashlib.sha256("|".join(location_parts).casefold().encode("utf-8")).hexdigest()[:6] if location_parts else "default"
+        homepage = f"https://mock-hospital-{branch_hash}.example.test"
+        youtube = "https://youtube.com/@mock-hospital"
+        instagram = "https://instagram.com/mock-hospital"
+        return json.dumps({
+            "channels": [{
+                "platform": "인스타그램",
+                "channel_name": "목업 공식 계정",
+                "url": instagram,
+                "evidence": "가상 목업 병원 공식 홈페이지의 SNS 링크",
+                "confidence": 0.9,
+            }],
+            "posts": [{
+                "platform": "인스타그램",
+                "title": "울트라클리어 목업 병원 소식",
+                "url": f"{instagram}/p/mock-hospital-1",
+                "published_at": "2026-11-01",
+                "summary": "울트라클리어 가상 목업 게시물입니다. 실제 병원 정보와 무관합니다.",
+                "channel_url": instagram,
+            }],
+            "materials": [
+                {
+                    "platform": "홈페이지",
+                    "title": f"{hospital.hospital_name} 진료·예약 안내",
+                    "url": f"{homepage}/treatments",
+                    "description": "가상 목업 공개 페이지: 주요 치료와 상담·예약 방법을 소개합니다.",
+                    "published_at": "2026-10-28",
+                    "channel_url": homepage,
+                    "summary": "공개 페이지에서 치료 분야와 상담·예약 안내를 확인했습니다.",
+                    "topics": ["치료 안내", "상담", "예약"],
+                    "treatments": ["목업 레이저 치료"],
+                    "care_methods": ["대면 진료"],
+                    "consultation_methods": ["전화 상담"],
+                    "reservation_methods": ["온라인 예약"],
+                    "evidence": [
+                        {"category": "treatments", "claim": "목업 레이저 치료", "source_url": f"{homepage}/treatments", "quote": "주요 치료: 목업 레이저 치료"},
+                        {"category": "care_methods", "claim": "대면 진료", "source_url": f"{homepage}/treatments", "quote": "대면 진료 안내"},
+                        {"category": "consultation_methods", "claim": "전화 상담", "source_url": f"{homepage}/treatments", "quote": "전화 상담 안내"},
+                        {"category": "reservation_methods", "claim": "온라인 예약", "source_url": f"{homepage}/treatments", "quote": "온라인 예약 안내"},
+                        {"category": "topics", "claim": "치료 안내", "source_url": f"{homepage}/treatments", "quote": "치료 안내 페이지"},
+                        {"category": "topics", "claim": "상담", "source_url": f"{homepage}/treatments", "quote": "상담 안내 페이지"},
+                        {"category": "topics", "claim": "예약", "source_url": f"{homepage}/treatments", "quote": "예약 안내 페이지"},
+                    ],
+                },
+                {
+                    "platform": "유튜브",
+                    "title": f"{hospital.hospital_name} 치료실 공개 영상",
+                    "url": f"https://youtube.com/watch?v=mock-{branch_hash}",
+                    "description": "가상 목업 공개 영상의 제목·설명입니다.",
+                    "published_at": "2026-11-02",
+                    "channel_url": youtube,
+                },
+                {
+                    "platform": "인스타그램",
+                    "title": f"{hospital.hospital_name} 진료실 이야기",
+                    "url": f"{instagram}/p/public-material-2",
+                    "description": "제품명을 전제로 하지 않는 가상 공개 게시물입니다.",
+                    "published_at": "2026-11-03",
+                    "channel_url": instagram,
+                    "topics": ["병원 운영", "진료실"],
+                    "evidence": [
+                        {"category": "topics", "claim": "병원 운영", "source_url": f"{instagram}/p/public-material-2", "quote": "병원 운영 소개 게시물"},
+                        {"category": "topics", "claim": "진료실", "source_url": f"{instagram}/p/public-material-2", "quote": "진료실 소개 게시물"},
+                    ],
+                },
+            ],
+        }, ensure_ascii=False)
+
+    def collect_public_materials(self, hospital: Hospital) -> str:
+        return self.discover_channels_and_posts(hospital)
+
+    def analyze_video(self, material: PublicMaterial) -> str:
+        return json.dumps({
+            "analysis_status": "completed",
+            "analysis_scope": "audio_visual",
+            "summary": "목업 영상에서 치료실 소개와 상담·예약 안내를 확인했습니다.",
+            "treatments": ["목업 레이저 치료"],
+            "equipment_introduced": ["목업 레이저 장비"],
+            "equipment_usage": [{
+                "equipment_name": "목업 레이저 장비",
+                "usage_frequency": "사용 장면 2회 확인",
+                "evidence": "영상 00:00:18-00:00:31에서 사용 장면 확인",
+            }],
+            "care_methods": ["대면 진료"],
+            "consultation_methods": ["영상 속 전화 상담 안내"],
+            "reservation_methods": ["온라인 예약"],
+            "topics": ["치료실 소개", "상담", "예약"],
+            "evidence": [
+                {"category": "treatments", "claim": "목업 레이저 치료", "source_url": material.url, "start_seconds": 18, "end_seconds": 31, "quote": "치료실 소개"},
+                {"category": "equipment_introduced", "claim": "목업 레이저 장비", "source_url": material.url, "start_seconds": 34, "end_seconds": 45, "quote": "목업 레이저 장비 소개"},
+                {"category": "equipment_usage", "claim": "목업 레이저 장비", "source_url": material.url, "start_seconds": 18, "end_seconds": 31, "quote": "목업 레이저 장비 사용 장면 2회 확인"},
+                {"category": "care_methods", "claim": "대면 진료", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "대면 진료 안내"},
+                {"category": "consultation_methods", "claim": "영상 속 전화 상담 안내", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "전화 상담 안내"},
+                {"category": "reservation_methods", "claim": "온라인 예약", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "온라인 예약 안내"},
+                {"category": "topics", "claim": "치료실 소개", "source_url": material.url, "start_seconds": 5, "end_seconds": 15, "quote": "치료실 소개"},
+                {"category": "topics", "claim": "상담", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "상담 안내"},
+                {"category": "topics", "claim": "예약", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "예약 안내"},
+            ],
+        }, ensure_ascii=False)
 
     def summarize_script(self, script_text: str) -> str:
         sentence = script_text.strip().splitlines()[0][:120] if script_text.strip() else ""

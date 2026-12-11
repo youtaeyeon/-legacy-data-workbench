@@ -68,6 +68,8 @@ def generate_outputs(
             scripts=scripts_by_hospital.get(hospital.hospital_id, []),
             channel_candidates=[dict(row) for row in repository.list_channel_candidates(hospital.hospital_id, "pending")],
             hospital_summary=summary,
+            public_materials=repository.list_public_materials(hospital.hospital_id),
+            collection_statuses=[dict(row) for row in repository.list_public_collection_status(hospital.hospital_id)],
         )
         path.write_text(content, encoding="utf-8")
         markdown_files.append(path)

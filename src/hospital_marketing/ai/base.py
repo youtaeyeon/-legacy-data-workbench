@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
-from ..domain import ContentItem, Hospital
+from ..domain import ContentItem, Hospital, PublicMaterial
 
 
 @dataclass(frozen=True)
@@ -19,3 +19,7 @@ class AIProvider(Protocol):
     def summarize_hospital(self, hospital: Hospital) -> str: ...
 
     def convert_document_to_markdown(self, source_name: str, extracted_text: str) -> str: ...
+
+    def collect_public_materials(self, hospital: Hospital) -> str: ...
+
+    def analyze_video(self, material: PublicMaterial) -> str: ...
