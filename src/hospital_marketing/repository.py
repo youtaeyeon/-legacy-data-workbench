@@ -17,6 +17,7 @@ from .domain import (
     EquipmentUsage,
     FieldChange,
     Hospital,
+    HospitalReview,
     MarketingMaterial,
     PublicMaterial,
     VideoAnalysis,
@@ -36,6 +37,14 @@ CREATE TABLE IF NOT EXISTS hospitals (
 CREATE TABLE IF NOT EXISTS hospital_summaries (
     hospital_id TEXT PRIMARY KEY REFERENCES hospitals(hospital_id) ON DELETE CASCADE,
     summary TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hospital_reviews (
+    hospital_id TEXT PRIMARY KEY REFERENCES hospitals(hospital_id) ON DELETE CASCADE,
+    summary TEXT NOT NULL DEFAULT '',
+    planning_memo TEXT NOT NULL DEFAULT '',
+    review_status TEXT NOT NULL DEFAULT 'not_started',
+    excluded_channels_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS hospital_changes (
     id INTEGER PRIMARY KEY,
@@ -320,6 +329,66 @@ class Repository:
             """INSERT INTO hospital_summaries (hospital_id, summary) VALUES (?, ?)
                ON CONFLICT(hospital_id) DO UPDATE SET summary=excluded.summary""",
             (hospital_id, summary),
+        )
+
+    def get_hospital_review(self, hospital_id: str) -> HospitalReview:
+        row = self.connection.execute(
+            "SELECT * FROM hospital_reviews WHERE hospital_id=?", (hospital_id,)
+        ).fetchone()
+        if row is None:
+            return HospitalReview(
+                hospital_id=hospital_id,
+                summary=self.get_hospital_summary(hospital_id) or "",
+            )
+        status = row["review_status"]
+        if status not in {"not_started", "in_review", "approved"}:
+            status = "not_started"
+        excluded = tuple(
+            dict.fromkeys(
+                str(item).strip()
+                for item in _json_list(row["excluded_channels_json"])
+                if str(item).strip()
+            )
+        )
+        return HospitalReview(
+            hospital_id=hospital_id,
+            summary=row["summary"],
+            planning_memo=row["planning_memo"],
+            review_status=status,
+            excluded_channels=excluded,
+            updated_at=_as_datetime(row["updated_at"]),
+        )
+
+    def save_hospital_review(self, review: HospitalReview) -> HospitalReview:
+        status = review.review_status if review.review_status in {"not_started", "in_review", "approved"} else "not_started"
+        excluded = tuple(dict.fromkeys(str(url).strip() for url in review.excluded_channels if str(url).strip()))
+        updated_at = review.updated_at or datetime.now(timezone.utc)
+        self.connection.execute(
+            """INSERT INTO hospital_reviews (
+                   hospital_id, summary, planning_memo, review_status, excluded_channels_json, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(hospital_id) DO UPDATE SET
+                   summary=excluded.summary,
+                   planning_memo=excluded.planning_memo,
+                   review_status=excluded.review_status,
+                   excluded_channels_json=excluded.excluded_channels_json,
+                   updated_at=excluded.updated_at""",
+            (
+                review.hospital_id,
+                str(review.summary or ""),
+                str(review.planning_memo or ""),
+                status,
+                _json_value(list(excluded)),
+                _iso(updated_at),
+            ),
+        )
+        return HospitalReview(
+            hospital_id=review.hospital_id,
+            summary=str(review.summary or ""),
+            planning_memo=str(review.planning_memo or ""),
+            review_status=status,
+            excluded_channels=excluded,
+            updated_at=updated_at,
         )
 
     def record_change(self, change: FieldChange) -> None:

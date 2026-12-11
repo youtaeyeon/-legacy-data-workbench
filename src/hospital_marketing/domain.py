@@ -170,3 +170,15 @@ class FieldChange:
     field_name: str
     old_value: str | None
     new_value: str | None
+
+
+@dataclass(frozen=True)
+class HospitalReview:
+    """Internal staff review state used to refine hospital research and proposals."""
+
+    hospital_id: str
+    summary: str = ""
+    planning_memo: str = ""
+    review_status: str = "not_started"
+    excluded_channels: tuple[str, ...] = ()
+    updated_at: datetime | None = None
