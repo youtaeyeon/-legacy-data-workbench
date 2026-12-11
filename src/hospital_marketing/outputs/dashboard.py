@@ -17,7 +17,6 @@ from ..public_content import (
 )
 from ..repository import Repository
 from ..report import ImportReport
-from ..settings import DEFAULT_PRODUCTS
 from ..version import APP_VERSION
 
 
@@ -120,6 +119,10 @@ def _record(repository: Repository, hospital: Hospital, scripts: dict[str, Conte
         "address": hospital.address or "",
         "contract_date": hospital.contract_date.isoformat() if hospital.contract_date else "",
         "contract_status": "거래 병원" if hospital.contract_date else "거래 정보 없음",
+        "summary": repository.get_hospital_summary(hospital.hospital_id) or "",
+        "planning_memo": "",
+        "review_status": "not_started",
+        "excluded_channels": [],
         "products": sorted({item.product_name for item in deliveries}),
         "deliveries": [
             {"product_name": item.product_name, "delivery_date": item.delivery_date.isoformat() if item.delivery_date else "", "quantity": item.quantity}
@@ -144,7 +147,7 @@ def _record(repository: Repository, hospital: Hospital, scripts: dict[str, Conte
         "briefing": next((item.summary for item in scripts_for_hospital if item.summary), ""),
         "contents": [
             {"platform": item.platform, "title": item.title, "url": _safe_url(item.url), "matched_product": item.matched_product or "", "published_at": item.published_at.isoformat() if item.published_at else "", "evidence": item.evidence or "", "relevance_status": item.relevance_status, "script_text": scripts[item.url].script_text if item.url in scripts else "", "script_summary": scripts[item.url].summary if item.url in scripts else "", "usage_status": scripts[item.url].usage_status if item.url in scripts else "미활용", "has_script": bool(scripts.get(item.url) and scripts[item.url].script_text)}
-            for item in contents if item.relevance_status == "relevant" and _safe_url(item.url)
+            for item in contents if _safe_url(item.url)
         ],
         "public_materials": [
             _public_material_record(item)
@@ -189,23 +192,124 @@ const openHospital=(h,source)=>transitionTo(()=>{setViewNow('hospitals');showDet
     live_refresh = '''<style>html.restoring-dashboard *,html.restoring-dashboard *::before,html.restoring-dashboard *::after{animation:none!important;transition:none!important}#data-refresh-notice{position:fixed;right:20px;bottom:20px;z-index:10;padding:10px 16px;border-radius:12px;background:#34354b;color:white;box-shadow:0 5px 20px #34354b33;animation:modal-fade-in .2s ease both}@media(prefers-reduced-motion:reduce){#data-refresh-notice{animation:none}}</style><script>
 (()=>{const stateKey='dashboard-refresh-state',noticeKey='dashboard-refresh-notice',safeStore=(fn)=>{try{return fn()}catch{return null}},save=()=>{const name=document.getElementById('detail-name').textContent,detail=document.getElementById('hospital-detail').hidden?null:window.__DASHBOARD_DATA__.hospitals.find(h=>h.hospital_name===name);const state={view:document.querySelector('.side-link.on')?.dataset.view||'dashboard',hospitalId:detail?.hospital_id||null,tab:document.querySelector('[data-tab].on')?.dataset.tab||'summary',search:document.getElementById('search-filter').value,product:document.getElementById('product-filter').value,platform:document.getElementById('platform-filter').value,x:scrollX,y:scrollY};safeStore(()=>sessionStorage.setItem(stateKey,JSON.stringify(state)))};const restore=()=>{const saved=safeStore(()=>sessionStorage.getItem(stateKey)),notice=safeStore(()=>sessionStorage.getItem(noticeKey));if(saved){safeStore(()=>sessionStorage.removeItem(stateKey));try{const state=JSON.parse(saved);document.documentElement.classList.add('restoring-dashboard');if(state.view)document.querySelector(`[data-view="${state.hospitalId?'hospitals':state.view}"]`)?.click();const search=document.getElementById('search-filter');search.value=state.search||'';search.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('product-filter').value=state.product||'';document.getElementById('platform-filter').value=state.platform||'';document.getElementById('product-filter').dispatchEvent(new Event('change',{bubbles:true}));if(state.hospitalId){const hospital=window.__DASHBOARD_DATA__.hospitals.find(h=>h.hospital_id===state.hospitalId);if(hospital){const row=[...document.querySelectorAll('#hospitals .hospital-row:not(.hospital-head)')].find(r=>r.firstElementChild?.textContent===hospital.hospital_name);row?.click();setTimeout(()=>{if(state.tab)document.querySelector(`[data-tab="${state.tab}"]`)?.click()},500)}}requestAnimationFrame(()=>{scrollTo(state.x||0,state.y||0);document.documentElement.classList.remove('restoring-dashboard')})}catch{document.documentElement.classList.remove('restoring-dashboard')}}if(notice){safeStore(()=>sessionStorage.removeItem(noticeKey));const n=document.createElement('div');n.id='data-refresh-notice';n.textContent=`데이터가 갱신되었습니다 (${notice})`;document.body.append(n);setTimeout(()=>n.remove(),4000)}};restore();let waitingForInput=false;const check=()=>{const script=document.createElement('script');script.src=`data.js?t=${Date.now()}`;script.onload=()=>{script.remove();const latest=window.__DASHBOARD_DATA__;if(latest?.data_version&&latest.data_version!==document.querySelector('script[src="data.js"]').dataset.version){if(document.activeElement?.matches('input,select,textarea')){waitingForInput=true;return}save();safeStore(()=>sessionStorage.setItem(noticeKey,new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})));location.reload()}};script.onerror=()=>script.remove();document.head.append(script)};const initial=window.__DASHBOARD_DATA__;const initialScript=document.querySelector('script[src="data.js"]');if(initialScript)initialScript.dataset.version=initial.data_version||'';setInterval(check,5000);document.addEventListener('click',save,true);document.addEventListener('input',save,true);document.addEventListener('change',save,true);let scrollTimer;addEventListener('scroll',()=>{clearTimeout(scrollTimer);scrollTimer=setTimeout(save,150)});document.addEventListener('blur',()=>{if(waitingForInput&&!document.activeElement?.matches('input,select,textarea')){waitingForInput=false;check()}},true);addEventListener('beforeunload',save)})();
 </script>'''
+    live_refresh = live_refresh.replace(
+        "document.getElementById('search-filter').value,product:document.getElementById('product-filter').value,platform:",
+        "document.getElementById('search-filter').value,platform:",
+    )
+    live_refresh = live_refresh.replace(
+        "document.getElementById('product-filter').value=state.product||'';document.getElementById('platform-filter').value=state.platform||'';document.getElementById('product-filter').dispatchEvent(new Event('change',{bubbles:true}));",
+        "document.getElementById('platform-filter').value=state.platform||'';document.getElementById('platform-filter').dispatchEvent(new Event('change',{bubbles:true}));",
+    )
     template = template.replace(
         '<button class="tab" data-tab="materials">제작 자료</button>',
         '<button class="tab" data-tab="materials">제작 자료</button><button class="tab" data-tab="public">공개 자료 분석</button>',
     )
+    template = template.replace(
+        'placeholder="병원명·지역·제품·콘텐츠 검색" aria-label="병원 검색"><select id="product-filter" aria-label="제품 필터"><option value="">전체 제품</option></select><select id="platform-filter"',
+        'placeholder="병원명·지역·콘텐츠 검색" aria-label="병원 검색"><select id="platform-filter"',
+    )
+    template = template.replace(
+        '<div id="basic-info" class="info-grid"></div><div id="hospital-tabs"',
+        '<div id="basic-info" class="info-grid"></div><section class="glass review-panel" id="review-panel"></section><div id="hospital-tabs"',
+    )
+    template = template.replace(
+        '</style><style>#hospital-management',
+        '.review-panel textarea{width:100%;min-height:82px;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;resize:vertical}.review-panel select{border:1px solid var(--line);border-radius:10px;padding:9px;font:inherit;background:#fff}.review-form{display:grid;gap:10px}.review-form label{font-weight:600}.review-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.review-channel-list{display:grid;gap:8px}.review-channel-row{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:10px;padding:9px;background:#fff9}.review-channel-row .btn{padding:6px 9px;font-size:12px}.review-panel .btn{margin-top:0}</style><style>#hospital-management',
+    )
+    template = template.replace(
+        'grid-template-columns:2fr 1fr 1fr .7fr .7fr',
+        'grid-template-columns:2fr 1fr 1fr 1fr .7fr .7fr',
+    )
+    template = template.replace(
+        'const dashboardData=window.__DASHBOARD_DATA__,data=dashboardData.hospitals,registeredProducts=dashboardData.product_keywords;',
+        'const dashboardData=window.__DASHBOARD_DATA__,data=dashboardData.hospitals;',
+    )
+    template = template.replace(
+        'renderChannels=h=>{const list=allChannels(h);',
+        'renderChannels=h=>{const list=activeChannels(h);',
+    )
+    template = template.replace('allChannels(h).length', 'activeChannels(h).length')
+    template = template.replace('allChannels(h).some', 'activeChannels(h).some')
+    template = template.replace('for(const c of allChannels(h))', 'for(const c of activeChannels(h))')
+    template = template.replace(
+        "const q=$('search-filter').value.trim().toLocaleLowerCase(),plat=$('platform-filter').value,product=$('product-filter').value,items=data.filter(h=>(!q||[h.hospital_name,h.hospital_id,h.region,h.address||'',...h.products,...h.contents.map(c=>c.title)].join(' ').toLocaleLowerCase().includes(q))&&(!plat||activeChannels(h).some(c=>c.platform===plat))&&(!product||h.products.includes(product)||h.contents.some(c=>c.matched_product===product)));",
+        "const q=$('search-filter').value.trim().toLocaleLowerCase(),plat=$('platform-filter').value,items=data.filter(h=>(!q||[h.hospital_name,h.hospital_id,h.region,h.address||'',...h.contents.map(c=>c.title)].join(' ').toLocaleLowerCase().includes(q))&&(!plat||activeChannels(h).some(c=>c.platform===plat)));",
+    )
+    template = template.replace(
+        "for(const label of ['병원명','지역','거래 상태','채널 수','콘텐츠 수'])",
+        "for(const label of ['병원명','지역','거래 상태','검토 상태','채널 수','콘텐츠 수'])",
+    )
+    template = template.replace(
+        "el('span','',h.contract_status),el('span','',String(activeChannels(h).length)),",
+        "el('span','',h.contract_status),el('span','',reviewStatusLabel(reviewFor(h).review_status)),el('span','',String(activeChannels(h).length)),",
+    )
+    template = template.replace(
+        "['전체 병원',data.length],['등록 제품',registeredProducts.length],['SNS 채널',totalChannels],['수집 콘텐츠',totalContents]",
+        "['전체 병원',data.length],['SNS 채널',totalChannels],['공개 자료',totalContents],['검토 완료',data.filter(h=>reviewFor(h).review_status==='approved').length]",
+    )
+    template = template.replace(
+        "el('span','tag',c.matched_product||'미분류')",
+        "el('span','tag',contentStatusLabel(c.relevance_status))",
+    )
+    template = template.replace(
+        "for(const value of registeredProducts){const o=el('option','',value);o.value=value;$('product-filter').append(o)}",
+        '',
+    )
+    template = template.replace("$('product-filter').addEventListener('change',renderList);", '')
+    template = template.replace(
+        "document.getElementById('search-filter').value,product:document.getElementById('product-filter').value,platform:",
+        "document.getElementById('search-filter').value,platform:",
+    )
+    template = template.replace(
+        "document.getElementById('product-filter').value=state.product||'';document.getElementById('platform-filter').value=state.platform||'';document.getElementById('product-filter').dispatchEvent(new Event('change',{bubbles:true}));",
+        "document.getElementById('platform-filter').value=state.platform||'';document.getElementById('platform-filter').dispatchEvent(new Event('change',{bubbles:true}));",
+    )
+    template = template.replace("수집된 관련 콘텐츠가 없습니다.", "수집된 온라인 콘텐츠가 없습니다.")
+    template = template.replace(
+        "el('span','tag',h.hospital_id)",
+        "el('span','tag',h.hospital_id),el('span','tag orange',reviewStatusLabel(reviewFor(h).review_status))",
+    )
+    template = template.replace(
+        "renderTab();renderRail();$('breadcrumb')",
+        "renderReviewPanel(h);renderTab();renderRail();$('breadcrumb')",
+    )
+    template = template.replace(
+        "el('div','rail-state',`AI 분석 상태 · ${h.briefing?'분석 완료':'분석 대기'}`));",
+        "el('div','rail-state',`AI 분석 상태 · ${h.briefing?'분석 완료':'분석 대기'}`),el('div','rail-state',`내부 검토 상태 · ${reviewStatusLabel(reviewFor(h).review_status)}`));",
+    )
+    template = template.replace(
+        "const list=activeChannels(h);if(!list.length)return el('div','empty','등록된 채널이 없습니다.');",
+        "const list=activeChannels(h);if(!list.length)return el('div','empty','등록된 채널이 없습니다. 검토 패널에서 제외한 채널을 복원할 수 있습니다.');",
+    )
+    review_renderer = '''reviewStorageKey='hospital-marketing-review-v1',readReviewStore=()=>{try{if(typeof localStorage==='undefined')return{};const raw=localStorage.getItem(reviewStorageKey);const parsed=raw?JSON.parse(raw):{};return parsed&&typeof parsed==='object'?parsed:{}}catch{return{}}},writeReviewStore=store=>{try{if(typeof localStorage!=='undefined')localStorage.setItem(reviewStorageKey,JSON.stringify(store))}catch{}},reviewStatusLabels={not_started:'미검토',in_review:'검토 중',approved:'검토 완료'},reviewStatusLabel=status=>reviewStatusLabels[status]||'미검토',reviewFor=h=>{const store=readReviewStore(),saved=store[h.hospital_id]&&typeof store[h.hospital_id]==='object'?store[h.hospital_id]:{};return{summary:Object.prototype.hasOwnProperty.call(saved,'summary')?String(saved.summary??''):String(h.summary||''),planning_memo:Object.prototype.hasOwnProperty.call(saved,'planning_memo')?String(saved.planning_memo??''):String(h.planning_memo||''),review_status:Object.prototype.hasOwnProperty.call(saved,'review_status')?String(saved.review_status||'not_started'):String(h.review_status||'not_started'),excluded_channels:Array.isArray(saved.excluded_channels)?saved.excluded_channels.filter(Boolean):Array.isArray(h.excluded_channels)?h.excluded_channels.filter(Boolean):[]}},saveReviewState=(h,state)=>{const store=readReviewStore();store[h.hospital_id]={summary:String(state.summary??''),planning_memo:String(state.planning_memo??''),review_status:String(state.review_status||'not_started'),excluded_channels:[...new Set((state.excluded_channels||[]).filter(Boolean))]};writeReviewStore(store)},activeChannels=h=>{const excluded=new Set(reviewFor(h).excluded_channels);return allChannels(h).filter(channel=>channel.url&&!excluded.has(channel.url))},toggleChannelReview=(h,url,exclude)=>{const state=reviewFor(h),excluded=new Set(state.excluded_channels);if(exclude)excluded.add(url);else excluded.delete(url);saveReviewState(h,{...state,excluded_channels:[...excluded]});renderReviewPanel(h);renderTab();renderRail()},renderReviewPanel=h=>{const panel=$('review-panel');if(!panel)return;const state=reviewFor(h),summary=el('textarea','review-field'),memo=el('textarea','review-field'),status=el('select','review-field'),saveButton=el('button','btn','검토 내용 저장'),message=el('span','sub','');summary.id='review-summary-input';summary.setAttribute('aria-label','병원 요약');summary.value=state.summary;memo.id='planning-memo-input';memo.setAttribute('aria-label','기획 메모');memo.value=state.planning_memo;status.id='review-status-input';status.setAttribute('aria-label','내부 검토 상태');for(const [value,label] of Object.entries(reviewStatusLabels)){const option=el('option','',label);option.value=value;status.append(option)}status.value=state.review_status;const summaryLabel=el('label','', '병원 요약'),memoLabel=el('label','', '기획 메모'),statusLabel=el('label','', '내부 검토 상태');summaryLabel.htmlFor=summary.id;memoLabel.htmlFor=memo.id;statusLabel.htmlFor=status.id;const form=el('div','review-form');form.append(summaryLabel,summary,memoLabel,memo,statusLabel,status);const channelTitle=el('h3','',`공식 채널 검토 · 제외 ${state.excluded_channels.length}개`),channelList=el('div','review-channel-list');for(const channel of allChannels(h)){const excluded=state.excluded_channels.includes(channel.url),row=el('div','review-channel-row'),name=el('span','',`${channel.platform} · ${channel.channel_name}`),button=el('button','btn',excluded?'복원':'잘못 연결된 채널 제외');button.type='button';button.addEventListener('click',()=>toggleChannelReview(h,channel.url,!excluded));row.append(name,button);channelList.append(row)}if(!allChannels(h).length)channelList.append(el('div','empty','등록된 채널이 없습니다.'));const actions=el('div','review-actions');saveButton.type='button';saveButton.addEventListener('click',()=>{saveReviewState(h,{summary:summary.value,planning_memo:memo.value,review_status:status.value,excluded_channels:state.excluded_channels});message.textContent='저장했습니다. 이 대시보드를 다시 열거나 다시 생성해도 유지됩니다.';renderRail()});actions.append(saveButton,message);panel.replaceChildren(el('h2','', '담당자 검토'),el('p','sub','병원 요약과 기획 메모를 편집하고 내부 검토 상태를 기록합니다. 채널 제외는 이 병원에만 적용됩니다.'),form,channelTitle,channelList,actions)},'''
+    review_renderer = review_renderer.replace("catch{return{}}", "catch(error){return{}}").replace("catch{}", "catch(error){}")
+    template = template.replace("renderContents=h=>{", review_renderer + "renderContents=h=>{")
     public_material_renderer = '''fmtSec=v=>{const t=Math.max(0,Math.floor(v)),hh=Math.floor(t/3600),mm=Math.floor((t%3600)/60),ss=t%60,p=n=>String(n).padStart(2,'0');return hh?`${p(hh)}:${p(mm)}:${p(ss)}`:`${p(mm)}:${p(ss)}`},collectionStatusLabel=s=>({available:'수집 가능',access_restricted:'접근 제한',failed:'수집 실패'}[s]||s||'상태 미확인'),renderPublicMaterials=h=>{const wrap=el('div'),items=h.public_materials||[],statuses=h.public_collection_status||[];if(!items.length&&!statuses.length)return el('div','empty','수집된 공개 채널 자료가 없습니다.');if(statuses.length){wrap.append(el('h3','','수집 상태'));const statusGrid=el('div','two');for(const s of statuses){const sc=el('div','channel');sc.append(el('b','',s.platform),el('span',`tag ${s.status==='available'?'green':'orange'}`,collectionStatusLabel(s.status)));if(s.reason)sc.append(el('div','sub',`사유: ${s.reason}`));sc.append(el('div','sub',`수집 상태: ${s.status||'미확인'}${s.checked_at?` · 확인일: ${s.checked_at}`:''}`));statusGrid.append(sc)}wrap.append(statusGrid)}if(!items.length){wrap.append(el('div','empty','수집된 공개 채널 자료가 없습니다.'));return wrap}const table=el('table'),head=el('tr');for(const x of ['자료','플랫폼','게시일','확인일','수집 상태','분석 범위·상태'])head.append(el('th','',x));table.append(head);for(const m of items){const row=el('tr'),title=el('td');title.append(safeLink(m.title,m.url));row.append(title,el('td','',m.platform),el('td','',m.published_at||'날짜 미입력'),el('td','',m.checked_at||'확인일 미입력'),el('td','',collectionStatusLabel(m.collection_status)),el('td','',`${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));table.append(row)}wrap.append(table);for(const m of items){const card=el('article','channel'),titleLine=el('div');titleLine.append(safeLink(m.title,m.url));card.append(titleLine,el('div','sub',`${m.platform} · 게시일 ${m.published_at||'날짜 미입력'} · 확인일 ${m.checked_at||'확인일 미입력'} · 수집 상태 ${collectionStatusLabel(m.collection_status)} (${m.collection_status||'available'}) · 분석 ${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));const urlLine=el('div','sub','원본 URL: ');urlLine.append(safeLink(m.url,m.url));card.append(urlLine,el('div','sub',m.summary||m.description||'자료 요약 없음'));const values=[['주요 치료·시술',m.treatments],['공개 소개 장비',m.equipment_introduced],['진료 방식',m.care_methods],['상담 방식',m.consultation_methods],['예약 방식',m.reservation_methods],['콘텐츠 주제',m.topics]];for(const [label,valuesForLabel] of values)if(valuesForLabel?.length)card.append(el('div','sub',`${label}: ${valuesForLabel.join(', ')}`));if(m.equipment_usage?.length)card.append(el('div','sub',`실제 사용 빈도: ${m.equipment_usage.map(item=>`${item.equipment_name} · ${item.usage_frequency}${item.evidence?` (${item.evidence})`:''}`).join(', ')}`));const validEv=(m.evidence||[]).filter(item=>item.source_url);if(validEv.length){const evBox=el('div','sub');evBox.append(el('b','','근거 출처'));for(const item of validEv){const line=el('div','sub'),ts=item.start_seconds!=null?` · ${fmtSec(item.start_seconds)}${item.end_seconds!=null?`–${fmtSec(item.end_seconds)}`:''}`:'';line.append(document.createTextNode(`${item.category}${ts} · `),safeLink(item.source_url,item.source_url));if(item.quote)line.append(document.createTextNode(` · ${item.quote}`));evBox.append(line)}card.append(evBox)}if(m.analysis_error)card.append(el('div','sub',`분석 안내: ${m.analysis_error}`));wrap.append(card)}return wrap},'''
-    template = template.replace("renderContents=h=>{", public_material_renderer + "renderContents=h=>{")
+    public_material_renderer = '''fmtSec=v=>{const t=Math.max(0,Math.floor(v)),hh=Math.floor(t/3600),mm=Math.floor((t%3600)/60),ss=t%60,p=n=>String(n).padStart(2,'0');return hh?`${p(hh)}:${p(mm)}:${p(ss)}`:`${p(mm)}:${p(ss)}`},timestampUrl=(url,seconds)=>{if(seconds==null)return url;try{const parsed=new URL(url);parsed.searchParams.set('t',`${Math.max(0,Math.floor(seconds))}s`);return parsed.href}catch{return url}},collectionStatusLabel=s=>({available:'수집 가능',access_restricted:'접근 제한',failed:'수집 실패'}[s]||s||'상태 미확인'),renderPublicMaterials=h=>{const wrap=el('div'),items=h.public_materials||[],statuses=h.public_collection_status||[];if(!items.length&&!statuses.length)return el('div','empty','수집된 공개 채널 자료가 없습니다.');if(statuses.length){wrap.append(el('h3','','수집 상태'));const statusGrid=el('div','two');for(const s of statuses){const sc=el('div','channel');sc.append(el('b','',s.platform),el('span',`tag ${s.status==='available'?'green':'orange'}`,collectionStatusLabel(s.status)));if(s.reason)sc.append(el('div','sub',`사유: ${s.reason}`));sc.append(el('div','sub',`수집 상태: ${s.status||'미확인'}${s.checked_at?` · 확인일: ${s.checked_at}`:''}`));statusGrid.append(sc)}wrap.append(statusGrid)}if(!items.length){wrap.append(el('div','empty','수집된 공개 채널 자료가 없습니다.'));return wrap}const table=el('table'),head=el('tr');for(const x of ['자료','플랫폼','게시일','확인일','수집 상태','분석 범위·상태'])head.append(el('th','',x));table.append(head);for(const m of items){const row=el('tr'),title=el('td');title.append(safeLink(m.title,m.url));row.append(title,el('td','',m.platform),el('td','',m.published_at||'날짜 미입력'),el('td','',m.checked_at||'확인일 미입력'),el('td','',collectionStatusLabel(m.collection_status)),el('td','',`${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));table.append(row)}wrap.append(table);for(const m of items){const card=el('article','channel'),titleLine=el('div');titleLine.append(safeLink(m.title,m.url));card.append(titleLine,el('div','sub',`${m.platform} · 게시일 ${m.published_at||'날짜 미입력'} · 확인일 ${m.checked_at||'확인일 미입력'} · 수집 상태 ${collectionStatusLabel(m.collection_status)} (${m.collection_status||'available'}) · 분석 ${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));const urlLine=el('div','sub','원본 URL: ');urlLine.append(safeLink(m.url,m.url));card.append(urlLine,el('div','sub',m.summary||m.description||'자료 요약 없음'));const values=[['주요 치료·시술',m.treatments],['공개 소개 장비',m.equipment_introduced],['진료 방식',m.care_methods],['상담 방식',m.consultation_methods],['예약 방식',m.reservation_methods],['콘텐츠 주제',m.topics]];for(const [label,valuesForLabel] of values)if(valuesForLabel?.length)card.append(el('div','sub',`${label}: ${valuesForLabel.join(', ')}`));if(m.equipment_usage?.length)card.append(el('div','sub',`실제 사용 빈도: ${m.equipment_usage.map(item=>`${item.equipment_name} · ${item.usage_frequency}${item.evidence?` (${item.evidence})`:''}`).join(', ')}`));const validEv=(m.evidence||[]).filter(item=>item.source_url);if(validEv.length){const evBox=el('div','sub');evBox.append(el('b','','근거 출처'));for(const item of validEv){const line=el('div','sub'),timestampLabel=item.start_seconds!=null?`${fmtSec(item.start_seconds)}${item.end_seconds!=null?`–${fmtSec(item.end_seconds)}`:''}`:'원본',timestampNode=item.start_seconds!=null?safeLink(timestampLabel,timestampUrl(item.source_url,item.start_seconds)):safeLink(timestampLabel,item.source_url);line.append(document.createTextNode(`${item.category} · `),timestampNode,document.createTextNode(' · '),safeLink(item.source_url,item.source_url));if(item.quote)line.append(document.createTextNode(` · ${item.quote}`));evBox.append(line)}card.append(evBox)}if(m.analysis_error)card.append(el('div','sub',`분석 안내: ${m.analysis_error}`));wrap.append(card)}return wrap},'''
+    public_material_renderer = public_material_renderer.replace("catch{return url}", "catch(error){return url}")
+    template = template.replace(
+        "renderContents=h=>{",
+        "contentStatusLabel=s=>s==='needs_review'?'검토 필요':'수집됨'," + public_material_renderer + "renderContents=h=>{",
+    )
     template = template.replace(
         "else if(tab==='collected')p.append(renderContents(h));else if(tab==='analysis')",
         "else if(tab==='collected')p.append(renderPublicMaterials(h),renderContents(h));else if(tab==='public')p.append(renderPublicMaterials(h));else if(tab==='analysis')",
     )
     template = template.replace(
-        "[['SNS 채널 수',allChannels(h).length],['수집 콘텐츠 수',h.contents.length],",
-        "[['SNS 채널 수',allChannels(h).length],['공개 자료 수',(h.public_materials||[]).length],",
+        "[['SNS 채널 수',activeChannels(h).length],['수집 콘텐츠 수',h.contents.length],",
+        "[['SNS 채널 수',activeChannels(h).length],['공개 자료 수',(h.public_materials||[]).length],",
     )
     template = template.replace(
-        "const totalChannels=data.reduce((n,h)=>n+allChannels(h).length,0),totalContents=data.reduce((n,h)=>n+h.contents.length,0);",
-        "const totalChannels=data.reduce((n,h)=>n+allChannels(h).length,0),totalContents=data.reduce((n,h)=>n+(h.public_materials||[]).length,0);",
+        "const totalChannels=data.reduce((n,h)=>n+activeChannels(h).length,0),totalContents=data.reduce((n,h)=>n+h.contents.length,0);",
+        "const totalChannels=data.reduce((n,h)=>n+activeChannels(h).length,0),totalContents=data.reduce((n,h)=>n+(h.public_materials||[]).length,0);",
+    )
+    template = template.replace(
+        "['콘텐츠','플랫폼','게시일','제품 분류','상태']",
+        "['콘텐츠','플랫폼','게시일','수집 상태']",
+    )
+    template = template.replace(
+        "el('td','',c.matched_product||'미분류'),el('td','',c.relevance_status==='relevant'?'관련':'검토')",
+        "el('td','',contentStatusLabel(c.relevance_status))",
     )
     template = template.replace("</body>", live_refresh + "</body>")
     return template.replace("__APP_VERSION__", APP_VERSION)
@@ -229,9 +333,11 @@ def render_dashboard(
     repository: Repository,
     output_path: Path,
     *,
-    registered_products: Sequence[str] = DEFAULT_PRODUCTS,
+    registered_products: Sequence[str] | None = None,
     import_report: ImportReport | None = None,
 ) -> Path:
+    # Kept as an ignored compatibility argument for callers from older releases.
+    del registered_products
     if import_report is None:
         import_report = _last_import_report(Path(output_path).parent.parent)
     scripts_by_url = {script.content_url: script for script in repository.list_scripts()}
@@ -239,7 +345,6 @@ def render_dashboard(
     payload = json.dumps(
         {
             "hospitals": hospitals,
-            "product_keywords": list(registered_products),
             "import_summary": (
                 {
                     "inserted_count": import_report.inserted_count,
@@ -281,12 +386,13 @@ def refresh_dashboard(
     repository: Repository,
     target_dir: Path,
     *,
-    registered_products: Sequence[str] = DEFAULT_PRODUCTS,
+    registered_products: Sequence[str] | None = None,
     import_report: ImportReport | None = None,
 ) -> Path:
+    # Kept as an ignored compatibility argument for callers from older releases.
+    del registered_products
     return render_dashboard(
         repository,
         Path(target_dir) / "dashboard" / "index.html",
-        registered_products=registered_products,
         import_report=import_report,
     )

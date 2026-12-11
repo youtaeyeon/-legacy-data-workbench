@@ -35,7 +35,6 @@ from ..repository import Repository
 from ..version import APP_VERSION
 from ..workflow import ImportWorkflow, WorkflowProgress
 from .settings_dialog import SettingsDialog
-from .product_keywords_dialog import ProductKeywordsDialog
 from .hospital_channel_search_dialog import HospitalChannelSearchDialog
 
 
@@ -282,10 +281,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.settings_button = QtWidgets.QPushButton("AI 설정")
         self.settings_button.clicked.connect(self._open_settings)
         action_buttons.addWidget(self.settings_button)
-        self.product_keywords_button = QtWidgets.QPushButton("검색 단어 관리")
-        self.product_keywords_button.setObjectName("product_keywords_button")
-        self.product_keywords_button.clicked.connect(self._open_product_keywords)
-        action_buttons.addWidget(self.product_keywords_button)
         self.open_dashboard_button = QtWidgets.QPushButton("대시보드 열기")
         self.open_dashboard_button.setObjectName("open_dashboard_button")
         self.open_dashboard_button.setEnabled(False)
@@ -367,16 +362,12 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.information(self, "온라인 조사 미지원", message)
             return
         target_dir = self._effective_target_dir(settings)
-        registered_products = tuple(
-            keyword.term for keyword in settings.product_keywords if keyword.enabled
-        )
         dialog = HospitalChannelSearchDialog(
             provider,
             hospital_name,
             region=region,
             address=address,
             target_dir=target_dir,
-            registered_products=registered_products,
             parent=self,
         )
         dialog.start_search()
@@ -426,9 +417,6 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         region = self.hospital_region_edit.text().strip() or None
         address = self.hospital_address_edit.text().strip() or None
-        registered_products = tuple(
-            keyword.term for keyword in settings.product_keywords if keyword.enabled
-        )
         repository = Repository(target_dir / "data" / "app.db")
         try:
             repository.initialize()
@@ -439,12 +427,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 address=address,
             )
             try:
-                refresh_dashboard(repository, target_dir, registered_products=registered_products)
+                refresh_dashboard(repository, target_dir)
                 generate_outputs(
                     repository,
                     target_dir,
                     MockProvider(),
-                    registered_products=registered_products,
                     reuse_summaries=True,
                 )
             except OSError:
@@ -571,25 +558,6 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._set_ai_status(f"{model_id}-cli", "확인 필요", "#fce5cd", auth_status[1] or "로그인 상태를 확인할 수 없습니다.", model_id)
 
-    def _open_product_keywords(self) -> None:
-        settings = self.settings_store.load()
-        dialog = ProductKeywordsDialog(settings.product_keywords, self)
-        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
-            updated = replace(settings, product_keywords=dialog.keywords())
-            self.settings_store.save(updated)
-            if updated.target_dir is not None:
-                repository = Repository(updated.target_dir / "data" / "app.db")
-                try:
-                    repository.initialize()
-                    registered_products = tuple(
-                        keyword.term for keyword in updated.product_keywords if keyword.enabled
-                    )
-                    refresh_dashboard(repository, updated.target_dir, registered_products=registered_products)
-                except OSError:
-                    self.status_label.setText("제품 키워드는 저장했지만 대시보드 갱신에 실패했습니다.")
-                finally:
-                    repository.close()
-
     def _confirm_large_source_files(self, files: list[LargeSourceFile]) -> bool:
         message_box = QtWidgets.QMessageBox(self)
         message_box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
@@ -626,9 +594,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self.status_label.setText("읽을 파일 확장자를 하나 이상 선택해 주세요.")
             return
         settings = self.settings_store.load()
-        if not any(keyword.enabled for keyword in settings.product_keywords):
-            self.status_label.setText("검색 단어를 하나 이상 선택해 주세요.")
-            return
         large_source_files = find_large_source_files(
             source_dir,
             selected_extensions,
@@ -687,7 +652,6 @@ class MainWindow(QtWidgets.QMainWindow):
             status = (
                 f"처리 완료 · Source {report.source_dir or updated.source_dir} · {source_files} · 읽은 파일 {report.files_seen} · Markdown {report.documents_converted_count} · 신규 {report.inserted_count} · 변경 {report.updated_count} · "
                 f"변경 없음 {report.unchanged_count} · 오류 {sum(issue.code != 'large_source_file' for issue in report.issues)} · "
-                f"분류 {result.classified_count} · 검토 필요 {result.needs_review_count} · "
                 f"자동 수집 채널 {result.channels_collected} · 게시물 {result.posts_collected} · "
                 f"공개 자료 {result.public_materials_collected} · 영상 분석 완료 {result.video_analyses_completed} · "
                 f"영상 부분 결과 {result.video_analyses_partial} · 영상 분석 실패 {result.video_analysis_failures} · "
@@ -722,7 +686,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 stage = {
                     "files": "파일 읽기",
                     "channels": "채널 수집",
-                    "classification": "AI 분류",
+                    "classification": "콘텐츠 현황 정리",
                     "summaries": "요약 생성",
                     "outputs": "산출물 생성",
                 }.get(result.cancelled_stage, result.cancelled_stage)
@@ -793,7 +757,7 @@ class MainWindow(QtWidgets.QMainWindow):
         stage_labels = {
             "files": (1, "원본 파일 읽기·문서 변환"),
             "channels": (2, "신규 병원 채널·게시물 수집"),
-            "classification": (3, "AI 콘텐츠 분류"),
+            "classification": (3, "콘텐츠 현황 정리"),
             "outputs": (4, "위키·대시보드·엑셀 생성"),
         }
         stage_number, stage_label = stage_labels[progress.stage]

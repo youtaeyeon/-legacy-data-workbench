@@ -48,7 +48,7 @@ def generate_scripts(repository: Repository, target_dir: Path) -> list[dict]:
     for hospital in repository.list_hospitals():
         for content in repository.list_contents(hospital.hospital_id):
             script = scripts_by_url.get(content.url)
-            if script is None or content.relevance_status != "relevant":
+            if script is None:
                 continue
             month = content.published_at.strftime("%Y-%m") if content.published_at else "undated"
             day = content.published_at.strftime("%Y%m%d") if content.published_at else "undated"

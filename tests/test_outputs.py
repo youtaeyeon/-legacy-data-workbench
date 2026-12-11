@@ -12,7 +12,6 @@ from hospital_marketing.outputs.generate import generate_outputs
 from hospital_marketing.outputs.dashboard import refresh_dashboard, render_dashboard
 from hospital_marketing.repository import Repository
 from hospital_marketing.report import ImportReport
-from hospital_marketing.settings import DEFAULT_PRODUCTS
 
 
 def _repository(tmp_path):
@@ -32,7 +31,7 @@ def _dashboard_data(path):
     return json.loads(source.split("=", 1)[1].strip().removesuffix(";"))
 
 
-def test_generates_hospital_markdown_with_ai_summary_and_related_content_only(tmp_path):
+def test_generates_hospital_markdown_with_ai_summary_and_all_online_content(tmp_path):
     repository = _repository(tmp_path)
 
     manifest = generate_outputs(repository, tmp_path / "target", MockProvider())
@@ -41,7 +40,9 @@ def test_generates_hospital_markdown_with_ai_summary_and_related_content_only(tm
     assert "목업 병원 001" in markdown
     assert "가상권역 A" in markdown
     assert "울트라클리어 소개" in markdown
-    assert "무관한 내용" not in markdown
+    assert "병원 일상" in markdown
+    assert "## 제품 관련 콘텐츠" not in markdown
+    assert "## 온라인 콘텐츠" in markdown
     assert manifest.markdown_files == [tmp_path / "target" / "wiki" / "MOCK-001.md"]
 
 
@@ -89,7 +90,7 @@ def test_standard_output_generation_calls_provider_despite_saved_summary(tmp_pat
     repository.close()
 
 
-def test_generates_standalone_filterable_html_without_irrelevant_content(tmp_path):
+def test_generates_standalone_filterable_html_without_product_flow(tmp_path):
     repository = _repository(tmp_path)
 
     manifest = generate_outputs(repository, tmp_path / "target", MockProvider())
@@ -97,12 +98,18 @@ def test_generates_standalone_filterable_html_without_irrelevant_content(tmp_pat
     html = manifest.dashboard.read_text(encoding="utf-8")
     data_js = (manifest.dashboard.parent / "data.js").read_text(encoding="utf-8")
     assert 'id="search-filter"' in html
-    assert 'id="product-filter"' in html
+    assert 'id="product-filter"' not in html
     assert 'id="platform-filter"' in html
     assert "addEventListener('input'" in html
     assert "addEventListener('change'" in html
     assert "울트라클리어 소개" in data_js
-    assert "병원 일상" not in data_js
+    assert "병원 일상" in data_js
+    assert "review-summary-input" in html
+    assert "planning-memo-input" in html
+    assert "review-status-input" in html
+    assert "hospital-marketing-review-v1" in html
+    assert "등록 제품" not in html
+    assert "제품 분류" not in html
     assert '<script src="data.js"></script>' in html
     assert 'rel="stylesheet" href=' not in html
     assert "fonts.googleapis.com" not in html
@@ -134,7 +141,7 @@ def test_refresh_dashboard_reads_latest_database_without_provider(tmp_path):
 
     payload = _dashboard_data(path)
     assert payload["hospitals"][0]["hospital_name"] == "목업 병원 001"
-    assert payload["product_keywords"] == ["새 제품"]
+    assert "product_keywords" not in payload
     assert not (target / "wiki").exists()
     assert not (target / "exports").exists()
     repository.close()
@@ -267,7 +274,7 @@ def test_dashboard_keeps_mock_label_and_formats_visible_dates(tmp_path):
     repository.close()
 
 
-def test_content_feed_filters_by_content_matched_product_only(tmp_path):
+def test_content_feed_preserves_all_content_without_product_filter(tmp_path):
     repository = _repository(tmp_path)
 
     manifest = generate_outputs(repository, tmp_path / "target", MockProvider())
@@ -275,6 +282,8 @@ def test_content_feed_filters_by_content_matched_product_only(tmp_path):
     html = manifest.dashboard.read_text(encoding="utf-8")
     assert '"matched_product"' in (manifest.dashboard.parent / "data.js").read_text(encoding="utf-8")
     assert "renderContents" in html
+    assert 'id="product-filter"' not in html
+    assert "제품 분류" not in html
     repository.close()
 
 
@@ -298,7 +307,7 @@ def test_excel_export_has_expected_sheets_and_neutralizes_formula_text(tmp_path)
     manifest = generate_outputs(repository, tmp_path / "target", MockProvider())
 
     workbook = load_workbook(manifest.excel, data_only=False)
-    assert set(workbook.sheetnames) == {"Hospitals", "Deliveries", "Materials", "Channels", "RelevantContent"}
+    assert set(workbook.sheetnames) == {"Hospitals", "Deliveries", "Materials", "Channels", "Contents"}
     cell = workbook["Hospitals"]["B3"]
     assert cell.value.startswith("'")
     assert cell.data_type != "f"
@@ -317,7 +326,7 @@ def test_manifest_contains_target_paths(tmp_path):
     repository.close()
 
 
-def test_dashboard_product_filter_and_registered_products_kpi_use_configured_keywords(tmp_path):
+def test_dashboard_ignores_legacy_registered_products_and_removes_product_flow(tmp_path):
     repository = _repository(tmp_path)
     registered_products = ("제품 A", "제품 B")
 
@@ -330,20 +339,21 @@ def test_dashboard_product_filter_and_registered_products_kpi_use_configured_key
 
     html = manifest.dashboard.read_text(encoding="utf-8")
     data = _dashboard_data(manifest.dashboard)
-    assert data["product_keywords"] == list(registered_products)
-    assert 'id="product-filter"' in html
-    assert "for(const value of registeredProducts)" in html
-    assert "['등록 제품',registeredProducts.length]" in html
+    assert "product_keywords" not in data
+    assert 'id="product-filter"' not in html
+    assert "registeredProducts" not in html
+    assert "['등록 제품',registeredProducts.length]" not in html
     repository.close()
 
 
-def test_direct_dashboard_render_defaults_to_existing_products(tmp_path):
+def test_direct_dashboard_render_has_no_product_defaults(tmp_path):
     repository = _repository(tmp_path)
 
     dashboard = render_dashboard(repository, tmp_path / "dashboard.html")
 
     html = dashboard.read_text(encoding="utf-8")
-    assert _dashboard_data(dashboard)["product_keywords"] == list(DEFAULT_PRODUCTS)
+    assert "product_keywords" not in _dashboard_data(dashboard)
+    assert 'id="product-filter"' not in html
     assert 'id="dashboard-summary"' in html and 'id="hospital-management"' in html
     assert "가져오기 기록이 없습니다." in html
     repository.close()

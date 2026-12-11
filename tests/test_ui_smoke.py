@@ -109,7 +109,7 @@ def test_cancelled_import_shows_stage_status_and_reenables_new_dashboard(tmp_pat
     assert not window.open_dashboard_button.isEnabled()
     _wait_for_import(window)
 
-    assert window.status_label.text() == "취소됨 · AI 분류 · 처리된 결과까지 저장했습니다"
+    assert window.status_label.text() == "취소됨 · 콘텐츠 현황 정리 · 처리된 결과까지 저장했습니다"
     assert window.open_dashboard_button.isEnabled()
     assert window.dashboard_path == dashboard
     window.close()
@@ -453,7 +453,7 @@ def test_product_keywords_dialog_edits_removes_restores_defaults_and_cancel_does
     assert settings_store.load().product_keywords == original
 
 
-def test_main_window_does_not_run_when_no_product_keyword_is_enabled(tmp_path, monkeypatch):
+def test_main_window_runs_when_no_product_keyword_is_enabled(tmp_path):
     from hospital_marketing.settings import ProductKeyword
 
     _app()
@@ -467,97 +467,19 @@ def test_main_window_does_not_run_when_no_product_keyword_is_enabled(tmp_path, m
     window.run_button.click()
     _wait_for_import(window)
 
-    assert workflow.calls == []
-    assert "검색 단어" in window.status_label.text()
+    assert len(workflow.calls) == 1
+    assert "검색 단어" not in window.status_label.text()
 
 
-def test_main_window_keyword_dialog_saves_changes_and_import_preserves_them(tmp_path, monkeypatch):
-    from hospital_marketing.settings import ProductKeyword
-    import hospital_marketing.ui.main_window as main_window_module
-
+def test_main_window_hides_product_keyword_management(tmp_path):
     _app()
-    settings_store = SettingsStore(tmp_path / "settings.json")
-    settings_store.save(AppSettings(product_keywords=(ProductKeyword("제품 A", True),)))
-    updated_keywords = (ProductKeyword("제품 A", False), ProductKeyword("제품 B", True))
-
-    class AcceptedDialog:
-        def __init__(self, *_args):
-            pass
-
-        def exec(self):
-            return QtWidgets.QDialog.DialogCode.Accepted
-
-        def keywords(self):
-            return updated_keywords
-
-    monkeypatch.setattr(main_window_module, "ProductKeywordsDialog", AcceptedDialog)
-    target = tmp_path / "target"
-    workflow = FakeWorkflow(target / "dashboard" / "index.html")
-    window = MainWindow(settings_store, workflow)
-    window.product_keywords_button.click()
-
-    assert settings_store.load().product_keywords == updated_keywords
-    window.source_path_edit.setText(str(tmp_path / "source"))
-    window.target_path_edit.setText(str(target))
-    window.run_button.click()
-    _wait_for_import(window)
-
-    assert settings_store.load().product_keywords == updated_keywords
-
-
-def test_saving_product_keywords_refreshes_dashboard(tmp_path, monkeypatch):
-    import json
-    from hospital_marketing.domain import Hospital
-    from hospital_marketing.repository import Repository
-    from hospital_marketing.settings import ProductKeyword
-    import hospital_marketing.ui.main_window as main_window_module
-
-    _app()
-    target = tmp_path / "target"
-    report_dir = target / "reports"
-    report_dir.mkdir(parents=True)
-    (report_dir / "last-import.json").write_text(
-        json.dumps({
-            "inserted_count": 1,
-            "updated_count": 2,
-            "unchanged_count": 3,
-            "inserted_hospital_ids": ["MOCK-KEYWORD"],
-            "updated_hospital_ids": [],
-        }),
-        encoding="utf-8",
+    window = MainWindow(
+        SettingsStore(tmp_path / "settings.json"),
+        FakeWorkflow(tmp_path / "target" / "dashboard" / "index.html"),
     )
-    repository = Repository(target / "data" / "app.db")
-    repository.initialize()
-    repository.upsert_hospital(Hospital("MOCK-KEYWORD", "목업 병원"))
-    repository.close()
-    settings_store = SettingsStore(tmp_path / "settings.json")
-    settings_store.save(AppSettings(target_dir=target, product_keywords=(ProductKeyword("기존", True),)))
 
-    class AcceptedDialog:
-        def __init__(self, *_args):
-            pass
-
-        def exec(self):
-            return QtWidgets.QDialog.DialogCode.Accepted
-
-        def keywords(self):
-            return (ProductKeyword("새 제품", True),)
-
-    monkeypatch.setattr(main_window_module, "ProductKeywordsDialog", AcceptedDialog)
-    window = MainWindow(settings_store, FakeWorkflow(target / "dashboard" / "index.html"))
-    window._open_product_keywords()
-
-    dashboard = (target / "dashboard" / "index.html").read_text(encoding="utf-8")
-    payload = json.loads((target / "dashboard" / "data.js").read_text(encoding="utf-8").split("=", 1)[1].strip().removesuffix(";"))
-    assert payload["product_keywords"] == ["새 제품"]
-    assert payload["import_summary"] == {
-        "inserted_count": 1,
-        "updated_count": 2,
-        "unchanged_count": 3,
-        "inserted_hospital_ids": ["MOCK-KEYWORD"],
-        "updated_hospital_ids": [],
-    }
-    assert "MOCK-KEYWORD" in (target / "dashboard" / "data.js").read_text(encoding="utf-8")
+    assert not hasattr(window, "product_keywords_button")
+    assert all(button.text() != "검색 단어 관리" for button in window.findChildren(QtWidgets.QPushButton))
     window.close()
 
 

@@ -13,6 +13,10 @@ def _excel_value(value):
     return value
 
 
+def _content_status(value: str | None) -> str:
+    return "검토 필요" if value == "needs_review" else "수집됨"
+
+
 def export_marketing_excel(repository: Repository, output_path: Path) -> Path:
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -32,8 +36,8 @@ def export_marketing_excel(repository: Repository, output_path: Path) -> Path:
     materials.append(("hospital_id", "product_name", "material_name", "quantity", "status"))
     channels = workbook.create_sheet("Channels")
     channels.append(("hospital_id", "platform", "channel_name", "url"))
-    contents = workbook.create_sheet("RelevantContent")
-    contents.append(("hospital_id", "platform", "title", "url", "matched_product", "published_at", "evidence"))
+    contents = workbook.create_sheet("Contents")
+    contents.append(("hospital_id", "platform", "title", "url", "published_at", "status", "evidence"))
 
     for hospital in repository.list_hospitals():
         for item in repository.list_deliveries(hospital.hospital_id):
@@ -43,8 +47,7 @@ def export_marketing_excel(repository: Repository, output_path: Path) -> Path:
         for item in repository.list_channels(hospital.hospital_id):
             channels.append(tuple(_excel_value(value) for value in (item.hospital_id, item.platform, item.channel_name, item.url)))
         for item in repository.list_contents(hospital.hospital_id):
-            if item.relevance_status == "relevant":
-                contents.append(tuple(_excel_value(value) for value in (item.hospital_id, item.platform, item.title, item.url, item.matched_product, item.published_at, item.evidence)))
+            contents.append(tuple(_excel_value(value) for value in (item.hospital_id, item.platform, item.title, item.url, item.published_at, _content_status(item.relevance_status), item.evidence)))
 
     workbook.save(output_path)
     return output_path

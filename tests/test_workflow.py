@@ -19,7 +19,7 @@ def test_workflow_initial_and_weekly_runs_persist_and_regenerate_outputs(tmp_pat
     first = workflow.run(fixtures / "initial", target)
     second = workflow.run(fixtures / "weekly", target)
 
-    assert (first.report.inserted_count, first.classified_count) == (3, 4)
+    assert (first.report.inserted_count, first.classified_count) == (3, 0)
     assert (second.report.inserted_count, second.report.updated_count, second.report.unchanged_count) == (1, 1, 1)
     assert second.report.missing_hospital_ids == ["MOCK-003"]
     assert second.outputs.dashboard.is_file()
@@ -27,13 +27,13 @@ def test_workflow_initial_and_weekly_runs_persist_and_regenerate_outputs(tmp_pat
     assert len(list((target / "wiki").glob("*.md"))) == 4
     html = second.outputs.dashboard.read_text(encoding="utf-8")
     assert "울트라클리어" in (target / "dashboard" / "data.js").read_text(encoding="utf-8")
-    assert "병원 일상 브이로그" not in (target / "dashboard" / "data.js").read_text(encoding="utf-8")
+    assert "병원 일상 브이로그" in (target / "dashboard" / "data.js").read_text(encoding="utf-8")
     report = json.loads((target / "reports" / "last-import.json").read_text(encoding="utf-8"))
     assert report["inserted_count"] == 1
     assert "api_key" not in json.dumps(report)
 
 
-def test_dashboard_is_refreshed_after_import_before_classification_failure(tmp_path):
+def test_dashboard_is_refreshed_without_product_classification(tmp_path):
     from hospital_marketing.ai.mock import MockProvider
     from hospital_marketing.ai.registry import ProviderRegistry
 
@@ -50,11 +50,11 @@ def test_dashboard_is_refreshed_after_import_before_classification_failure(tmp_p
     )
     target = tmp_path / "target"
 
-    with pytest.raises(RuntimeError, match="mock classification failure"):
-        workflow.run(fixtures / "initial", target, mock_mode=True)
+    result = workflow.run(fixtures / "initial", target, mock_mode=True)
 
     dashboard = (target / "dashboard" / "index.html").read_text(encoding="utf-8")
     assert "MOCK-001" in (target / "dashboard" / "data.js").read_text(encoding="utf-8")
+    assert result.classified_count == 0
 
 
 def test_mock_workflow_collects_channels_and_recent_posts_only_for_new_hospitals(tmp_path):
@@ -106,9 +106,7 @@ def test_workflow_cancel_event_stops_before_next_hospital(tmp_path):
     assert result.channel_collection_cancelled
 
 
-def test_workflow_cancellation_skips_classification_and_regenerates_outputs(tmp_path):
-    from threading import Event
-    from hospital_marketing.ai.base import RelevanceResult
+def test_workflow_preserves_content_without_product_classification(tmp_path):
     from hospital_marketing.domain import ContentItem, Hospital
     from hospital_marketing.repository import Repository
 
@@ -122,13 +120,9 @@ def test_workflow_cancellation_skips_classification_and_regenerates_outputs(tmp_
 
     class Provider:
         classify_calls = 0
-        summarize_calls = 0
         def classify_content(self, *_args):
             self.classify_calls += 1
-            return RelevanceResult("relevant", "제품", "근거")
-        def summarize_script(self, *_args):
-            self.summarize_calls += 1
-            return "요약"
+            raise AssertionError("제품 분류를 호출하면 안 됩니다.")
         def summarize_hospital(self, *_args): return "요약"
         def convert_document_to_markdown(self, _name, text): return text
 
@@ -136,17 +130,19 @@ def test_workflow_cancellation_skips_classification_and_regenerates_outputs(tmp_
     class Registry:
         def create(self, *_args, **_kwargs): return provider
 
-    cancel = Event()
     result = ImportWorkflow(settings_store=SettingsStore(tmp_path / "settings.json"), provider_registry=Registry()).run(
-        source, target, cancel_event=cancel,
-        on_progress=lambda item: cancel.set() if item.stage == "classification" else None,
+        source, target,
     )
 
-    assert result.cancelled_stage == "classification"
-    assert provider.classify_calls == provider.summarize_calls == 0
+    assert result.cancelled_stage is None
+    assert provider.classify_calls == 0
     assert result.outputs.dashboard.is_file()
     assert result.outputs.excel.is_file()
     assert (target / "wiki" / "MOCK-001.md").is_file()
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    assert saved.list_contents("MOCK-001")[0].relevance_status == "pending"
+    saved.close()
 
 
 @pytest.mark.parametrize("cancel_stage", ["files", "outputs"])
@@ -379,7 +375,7 @@ def test_corrupt_selected_workbook_is_counted_as_one_failed_file(tmp_path):
     assert result.report.issues[0].code == "invalid_workbook"
 
 
-def test_workflow_uses_enabled_product_keywords_for_classification(tmp_path):
+def test_workflow_ignores_legacy_product_keywords(tmp_path):
     from hospital_marketing.domain import ContentItem, Hospital
     from hospital_marketing.settings import ProductKeyword
 
@@ -421,7 +417,11 @@ def test_workflow_uses_enabled_product_keywords_for_classification(tmp_path):
 
     ImportWorkflow(settings_store=settings, provider_registry=Registry()).run(source, target)
 
-    assert provider.products == ("울트라클리어 엘리트", "울트라클리어")
+    assert provider.products is None
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    assert saved.list_contents("MOCK-001")[0].relevance_status == "pending"
+    saved.close()
 
 
 @pytest.mark.parametrize("provider_id,mock_mode,use_batch", [
@@ -429,7 +429,7 @@ def test_workflow_uses_enabled_product_keywords_for_classification(tmp_path):
     ("openai", False, False),
     ("local-cli", True, False),
 ])
-def test_workflow_selects_expected_classification_method_and_reports_progress(tmp_path, provider_id, mock_mode, use_batch):
+def test_workflow_does_not_call_legacy_classification_methods_and_reports_progress(tmp_path, provider_id, mock_mode, use_batch):
     from hospital_marketing.ai.base import RelevanceResult
     from hospital_marketing.domain import ContentItem, Hospital
     from hospital_marketing.repository import Repository
@@ -477,8 +477,8 @@ def test_workflow_selects_expected_classification_method_and_reports_progress(tm
         credential_store=type("Credentials", (), {"get": lambda self, _provider_id: "test-key"})(),
     ).run(source, target, provider_id=provider_id, mock_mode=mock_mode, on_progress=progress.append)
 
-    assert bool(provider.batch_calls) is use_batch
-    assert bool(provider.single_calls) is not use_batch
+    assert not provider.batch_calls
+    assert not provider.single_calls
     classification_progress = next(item for item in progress if item.stage == "classification")
     assert classification_progress.current == 1
     assert classification_progress.total == 1
@@ -487,8 +487,8 @@ def test_workflow_selects_expected_classification_method_and_reports_progress(tm
     saved.initialize()
     classified = saved.list_contents("MOCK-001")[0]
     saved.close()
-    assert classified.relevance_status == "relevant"
-    assert classified.evidence == ("일괄 근거" if use_batch else "단건 근거")
+    assert classified.relevance_status == "pending"
+    assert classified.evidence is None
 
 
 def test_workflow_progress_uses_monotonic_percentages_and_four_ordered_stages(tmp_path):

@@ -119,7 +119,7 @@ def test_generates_deterministic_script_files_index_wiki_links_and_standalone_da
     repository.close()
 
 
-def test_irrelevant_content_scripts_stay_in_database_but_are_not_exported(tmp_path):
+def test_all_content_scripts_stay_in_database_and_are_exported(tmp_path):
     repository = _repository(tmp_path)
     repository.add_content(ContentItem("HM-001", "Blog", "무관 목업", "https://example.test/irrelevant", "", date(2026, 10, 6), None, "irrelevant", "무관"))
     source = _script_source(tmp_path)
@@ -132,8 +132,12 @@ def test_irrelevant_content_scripts_stay_in_database_but_are_not_exported(tmp_pa
 
     assert len(repository.list_scripts()) == 2
     index = json.loads((tmp_path / "target" / "scripts" / "index.json").read_text(encoding="utf-8"))
-    assert [item["content_url"] for item in index["scripts"]] == ["https://example.test/watch/1"]
-    assert "무관 목업" not in (tmp_path / "target" / "dashboard" / "index.html").read_text(encoding="utf-8")
+    assert [item["content_url"] for item in index["scripts"]] == [
+        "https://example.test/watch/1",
+        "https://example.test/irrelevant",
+    ]
+    data_js = (tmp_path / "target" / "dashboard" / "data.js").read_text(encoding="utf-8")
+    assert "무관 목업" in data_js
     repository.close()
 
 

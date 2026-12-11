@@ -48,7 +48,7 @@ def test_approving_candidate_refreshes_dashboard_wiki_and_excel(tmp_path):
     repository.close()
 
 
-def test_approving_candidate_preserves_summaries_and_product_keywords_without_ai(tmp_path):
+def test_approving_candidate_preserves_summaries_without_product_flow(tmp_path):
     import json
 
     _app()
@@ -89,7 +89,7 @@ def test_approving_candidate_preserves_summaries_and_product_keywords_without_ai
         assert f"> 보존할 AI 요약: {hospital.hospital_name}" in wiki
     assert candidate.url in (target / "wiki" / f"{hospitals[0].hospital_id}.md").read_text(encoding="utf-8")
     payload = json.loads((target / "dashboard" / "data.js").read_text(encoding="utf-8").split("=", 1)[1].strip().removesuffix(";"))
-    assert payload["product_keywords"] == ["사용자 지정 제품"]
+    assert "product_keywords" not in payload
     assert provider.calls == 2
     dialog.close()
     repository.close()
@@ -129,7 +129,7 @@ def test_rejecting_candidate_refreshes_dashboard(tmp_path):
     dashboard_data = json.loads((target / "dashboard" / "data.js").read_text(encoding="utf-8").split("=", 1)[1].strip().removesuffix(";"))
     hospital_data = dashboard_data["hospitals"][0]
     assert hospital_data["channel_candidates"] == []
-    assert dashboard_data["product_keywords"] == ["사용자 제품"]
+    assert "product_keywords" not in dashboard_data
     assert dashboard_data["import_summary"] == {
         "inserted_count": 1,
         "updated_count": 2,
