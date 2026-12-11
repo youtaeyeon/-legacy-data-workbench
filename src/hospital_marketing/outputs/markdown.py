@@ -44,6 +44,7 @@ def render_hospital_markdown(
         "",
         f"- 병원 ID: `{_text(hospital.hospital_id)}`",
         f"- 지역: {_text(hospital.region)}",
+        *( [f"- 주소: {_text(hospital.address)}"] if hospital.address else [] ),
         f"- 계약일: {_text(hospital.contract_date)}",
         f"- 원본 업데이트: {_text(hospital.source_updated_at)}",
         "",

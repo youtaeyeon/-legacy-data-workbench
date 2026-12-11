@@ -1,3 +1,5 @@
+import hashlib
+import json
 from collections.abc import Sequence
 
 from ..domain import ContentItem, Hospital
@@ -7,6 +9,58 @@ from ..settings import DEFAULT_PRODUCTS
 
 class MockProvider:
     """Deterministic offline provider for fictional assignment data."""
+
+    def discover_channels(self, hospital: Hospital) -> str:
+        location_parts = [part.strip() for part in (hospital.region, hospital.address) if part and part.strip()]
+        location_text = " · ".join(location_parts)
+        if location_parts:
+            branch_hash = hashlib.sha256("|".join(location_parts).casefold().encode("utf-8")).hexdigest()[:6]
+            slug = f"mock-hospital-{branch_hash}"
+            label_prefix = f"{hospital.hospital_name} ({location_parts[0]})"
+            location_evidence = f"주소·지역({location_text}) 및 대표번호 일치"
+        else:
+            slug = "mock-hospital"
+            label_prefix = hospital.hospital_name
+            location_evidence = "공식 사이트 주소·대표번호 일치(가상 목업)"
+        return json.dumps({
+            "status": "found",
+            "message": "",
+            "channels": [
+                {
+                    "platform": "홈페이지",
+                    "channel_name": f"{label_prefix} 공식 홈페이지",
+                    "url": f"https://{slug}.example.test",
+                    "evidence": f"공식 홈페이지 하단 {location_evidence}",
+                    "confidence": 0.95,
+                    "uncertain": False,
+                },
+                {
+                    "platform": "유튜브",
+                    "channel_name": f"{label_prefix} 공식 유튜브",
+                    "url": f"https://youtube.com/@{slug}",
+                    "evidence": f"공식 홈페이지 SNS 링크 연결 · {location_evidence}",
+                    "confidence": 0.88,
+                    "uncertain": False,
+                },
+                {
+                    "platform": "인스타그램",
+                    "channel_name": f"{label_prefix} 공식 인스타그램",
+                    "url": f"https://instagram.com/{slug}",
+                    "evidence": f"공식 홈페이지 SNS 링크 연결 및 프로필 주소 일치({location_text or '가상 목업'})",
+                    "confidence": 0.9,
+                    "uncertain": False,
+                },
+                {
+                    "platform": "스레드",
+                    "channel_name": f"{label_prefix} 공식 스레드",
+                    "url": f"https://www.threads.net/@{slug}",
+                    "evidence": f"공식 인스타그램 연동 및 홈페이지 SNS 링크 일치({location_text or '가상 목업'})",
+                    "confidence": 0.86,
+                    "uncertain": False,
+                },
+            ],
+            "restricted_platforms": [],
+        }, ensure_ascii=False)
 
     def classify_content(self, item: ContentItem, products: Sequence[str] = DEFAULT_PRODUCTS) -> RelevanceResult:
         for product in sorted(products, key=len, reverse=True):

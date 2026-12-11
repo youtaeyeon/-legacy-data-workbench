@@ -22,9 +22,9 @@ def export_marketing_excel(repository: Repository, output_path: Path) -> Path:
         workbook.remove(default_sheet)
 
     hospitals = workbook.create_sheet("Hospitals")
-    hospitals.append(("hospital_id", "hospital_name", "region", "contract_date", "source_updated_at"))
+    hospitals.append(("hospital_id", "hospital_name", "region", "contract_date", "source_updated_at", "address"))
     for item in repository.list_hospitals():
-        hospitals.append(tuple(_excel_value(value) for value in (item.hospital_id, item.hospital_name, item.region, item.contract_date, item.source_updated_at)))
+        hospitals.append(tuple(_excel_value(value) for value in (item.hospital_id, item.hospital_name, item.region, item.contract_date, item.source_updated_at, item.address)))
 
     deliveries = workbook.create_sheet("Deliveries")
     deliveries.append(("hospital_id", "product_name", "delivery_date", "quantity"))

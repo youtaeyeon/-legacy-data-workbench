@@ -194,6 +194,7 @@ class ImportService:
                         region=str(_cell(row, headers, "region")).strip() if _cell(row, headers, "region") not in (None, "") else None,
                         contract_date=contract_date,
                         source_updated_at=source_updated_at,
+                        address=str(_cell(row, headers, "address")).strip() if _cell(row, headers, "address") not in (None, "") else None,
                     )
                     candidate_rows.append((hospital_id, hospital, file_name, row_number))
             finally:
@@ -256,6 +257,7 @@ class ImportService:
                 region=incoming_hospital.region if incoming_hospital.region is not None else stored.region,
                 contract_date=incoming_hospital.contract_date if incoming_hospital.contract_date is not None else stored.contract_date,
                 source_updated_at=incoming_hospital.source_updated_at if incoming_hospital.source_updated_at is not None else stored.source_updated_at,
+                address=incoming_hospital.address if incoming_hospital.address is not None else stored.address,
             )
             changes = compare_hospital(merged, stored)
             if not changes:
