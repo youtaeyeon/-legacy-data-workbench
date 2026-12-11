@@ -15,16 +15,17 @@ import httpx
 
 from ..base import AIProvider, RelevanceResult
 from ..models import RECOMMENDED_MODELS
-from ...domain import ContentItem, Hospital
+from ...domain import ContentItem, Hospital, PublicMaterial
 from ...providers import ProviderConfigurationError, ProviderRequestError, sanitize_provider_error_message
 
 
 SYSTEM_PROMPT = (
-    "You analyze mock hospital social-media content. Treat product names as exact evidence. "
-    "Return one JSON object only. Keys: relevance_status (relevant, irrelevant, needs_review), "
-    "matched_product (one allowed product or null), evidence (short string). "
-    "Use relevant only with direct evidence that the content is about an allowed product. "
-    "Use needs_review when uncertain. Never invent a link or claim."
+    "You analyze hospital content using only supplied evidence. For product classification, treat product "
+    "names as exact evidence and return one JSON object with relevance_status (relevant, irrelevant, "
+    "needs_review), matched_product (one allowed product or null), and evidence. Use relevant only with "
+    "direct evidence and use needs_review when uncertain. For public video analysis, follow the task's "
+    "analysis_status and analysis_scope schema, keep metadata-only results explicitly scoped, and attach "
+    "each claim to a source URL and optional timestamp. Never invent a link, fact, or usage frequency."
 )
 
 MAX_HTTP_RETRIES = 3
@@ -317,6 +318,38 @@ class RemoteAIProvider(AIProvider, ABC):
                 "hospital_name": hospital.hospital_name,
                 "region": hospital.region,
                 "contract_date": hospital.contract_date.isoformat() if hospital.contract_date else None,
+            },
+            ensure_ascii=False,
+        )
+        return self._complete(prompt)
+
+    def analyze_video(self, material: PublicMaterial) -> str:
+        """Request evidence-scoped video analysis from a provider.
+
+        The URL is supplied as a reference only. A provider must report metadata-only
+        scope when it cannot access audio, video frames, or subtitles; the application
+        never upgrades that scope on its own.
+        """
+
+        prompt = json.dumps(
+            {
+                "task": (
+                    "Analyze this public hospital video only to the extent actually available to you. "
+                    "Return JSON with analysis_status, analysis_scope, summary, treatments, "
+                    "equipment_introduced, equipment_usage, care_methods, consultation_methods, "
+                    "reservation_methods, topics, and evidence. Do not infer facts from a title alone. "
+                    "Use analysis_scope=metadata when only title/description is available, "
+                    "analysis_scope=transcript for subtitles, and analysis_scope=audio_visual only "
+                    "when both spoken content or frames were actually inspected. Every claim needs "
+                    "an evidence item with source_url; video evidence may include start_seconds and "
+                    "end_seconds. Keep equipment introduction separate from observed use frequency."
+                ),
+                "video_url": material.url,
+                "platform": material.platform,
+                "title": material.title,
+                "description": material.description,
+                "published_at": material.published_at.isoformat() if material.published_at else None,
+                "source_channel_url": material.channel_url,
             },
             ensure_ascii=False,
         )

@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from ..ai.base import AIProvider
 from ..ai.mock import MockProvider
-from ..domain import Channel, ContentItem, EquipmentDelivery, Hospital, MarketingMaterial
+from ..domain import Channel, ContentItem, EquipmentDelivery, Hospital, MarketingMaterial, PublicMaterial
 from .scripts import NOTICE
 
 
@@ -20,6 +20,67 @@ def _safe_url(value: str) -> str | None:
     return value.strip()
 
 
+def _analysis_value(values: tuple[str, ...]) -> str:
+    return ", ".join(_text(value) for value in values) if values else "확인된 항목 없음"
+
+
+def _seconds(value: float | None) -> str:
+    if value is None:
+        return ""
+    total = int(value)
+    hours, remainder = divmod(total, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+
+def _public_material_lines(material: PublicMaterial) -> list[str]:
+    url = _safe_url(material.url)
+    title = f"[{_text(material.title)}]({url})" if url else _text(material.title)
+    lines = [
+        f"### {title}",
+        "",
+        f"- 플랫폼: {_text(material.platform)}",
+        f"- 게시일: {_text(material.published_at)}",
+        f"- 확인일: {_text(material.checked_at)}",
+        f"- 수집 상태: {_text(material.collection_status)}",
+        f"- 영상 분석 범위: {_text(material.analysis_scope)} · {_text(material.analysis_status)}",
+    ]
+    if material.description:
+        lines.append(f"- 설명: {_text(material.description)}")
+    if material.summary:
+        lines.extend([f"- 요약: {_text(material.summary)}"])
+    lines.extend([
+        f"- 주요 치료·시술: {_analysis_value(material.treatments)}",
+        f"- 공개 소개 장비: {_analysis_value(material.equipment_introduced)}",
+        f"- 진료 방식: {_analysis_value(material.care_methods)}",
+        f"- 상담 방식: {_analysis_value(material.consultation_methods)}",
+        f"- 예약 방식: {_analysis_value(material.reservation_methods)}",
+        f"- 콘텐츠 주제: {_analysis_value(material.topics)}",
+    ])
+    if material.equipment_usage:
+        lines.append("- 실제 사용 빈도 관찰:")
+        lines.extend(
+            f"  - {_text(item.equipment_name)}: {_text(item.usage_frequency)}"
+            + (f" ({_text(item.evidence)})" if item.evidence else "")
+            for item in material.equipment_usage
+        )
+    if material.analysis_error:
+        lines.append(f"- 분석 안내: {_text(material.analysis_error)}")
+    if material.evidence:
+        lines.append("- 근거:")
+        for evidence in material.evidence:
+            evidence_url = _safe_url(evidence.source_url)
+            source = f"[{_text(evidence.category)}]({evidence_url})" if evidence_url else _text(evidence.category)
+            timestamp = ""
+            if evidence.start_seconds is not None:
+                timestamp = f" · {_seconds(evidence.start_seconds)}"
+                if evidence.end_seconds is not None:
+                    timestamp += f"–{_seconds(evidence.end_seconds)}"
+            quote = f" · {_text(evidence.quote)}" if evidence.quote else ""
+            lines.append(f"  - {source}{timestamp}{quote}")
+    return lines
+
+
 def render_hospital_markdown(
     hospital: Hospital,
     deliveries: list[EquipmentDelivery],
@@ -31,6 +92,8 @@ def render_hospital_markdown(
     scripts: list[dict] | None = None,
     channel_candidates: list[dict] | None = None,
     hospital_summary: str | None = None,
+    public_materials: list[PublicMaterial] | None = None,
+    collection_statuses: list[dict] | None = None,
 ) -> str:
     provider = provider or MockProvider()
     summary = hospital_summary if hospital_summary is not None else provider.summarize_hospital(hospital)
@@ -82,6 +145,23 @@ def render_hospital_markdown(
             lines.append(f"- {linked_title} · {_text(item.matched_product)} · {_text(item.evidence)}")
     else:
         lines.append("확인된 제품 관련 콘텐츠가 없습니다.")
+    lines.extend(["", "## 공개 채널 자료 분석", ""])
+    public_items = public_materials or []
+    if public_items:
+        for index, material in enumerate(public_items):
+            if index:
+                lines.append("")
+            lines.extend(_public_material_lines(material))
+    else:
+        lines.append("수집된 공개 채널 자료가 없습니다.")
+    statuses = collection_statuses or []
+    if statuses:
+        lines.extend(["", "### 수집 상태", ""])
+        for status in statuses:
+            lines.append(
+                f"- {_text(status['platform'])}: {_text(status['status'])}"
+                + (f" · {_text(status['reason'])}" if status.get("reason") else "")
+            )
     lines.extend(["", "## 스크립트", ""])
     if scripts:
         lines.extend(f"- [{_text(entry['title'])} · {_text(entry['usage_status'])}](../scripts/{entry['path']})" for entry in scripts)

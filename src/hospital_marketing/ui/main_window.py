@@ -689,6 +689,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"변경 없음 {report.unchanged_count} · 오류 {sum(issue.code != 'large_source_file' for issue in report.issues)} · "
                 f"분류 {result.classified_count} · 검토 필요 {result.needs_review_count} · "
                 f"자동 수집 채널 {result.channels_collected} · 게시물 {result.posts_collected} · "
+                f"공개 자료 {result.public_materials_collected} · 영상 분석 완료 {result.video_analyses_completed} · "
+                f"영상 부분 결과 {result.video_analyses_partial} · 영상 분석 실패 {result.video_analysis_failures} · "
                 f"채널 확인 필요 {result.channels_needing_review} · 수집 실패 병원 {result.channel_failures} · "
                 f"폐기 항목 {result.channel_discarded}"
             )

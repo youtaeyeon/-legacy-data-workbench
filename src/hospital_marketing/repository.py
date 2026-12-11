@@ -1,12 +1,26 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from .domain import Channel, ContentItem, ContentScript, EquipmentDelivery, FieldChange, Hospital, MarketingMaterial
+from .domain import (
+    AnalysisEvidence,
+    Channel,
+    ContentItem,
+    ContentScript,
+    EquipmentDelivery,
+    EquipmentUsage,
+    FieldChange,
+    Hospital,
+    MarketingMaterial,
+    PublicMaterial,
+    VideoAnalysis,
+)
 
 
 SCHEMA = """
@@ -88,6 +102,40 @@ CREATE TABLE IF NOT EXISTS content_scripts (
     usage_status TEXT NOT NULL DEFAULT '미활용',
     collected_at TEXT
 );
+CREATE TABLE IF NOT EXISTS public_materials (
+    id INTEGER PRIMARY KEY,
+    hospital_id TEXT NOT NULL REFERENCES hospitals(hospital_id) ON DELETE CASCADE,
+    platform TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    published_at TEXT,
+    checked_at TEXT,
+    channel_url TEXT,
+    collection_status TEXT NOT NULL DEFAULT 'available',
+    analysis_status TEXT NOT NULL DEFAULT 'not_applicable',
+    analysis_scope TEXT NOT NULL DEFAULT 'metadata',
+    summary TEXT NOT NULL DEFAULT '',
+    treatments_json TEXT NOT NULL DEFAULT '[]',
+    equipment_introduced_json TEXT NOT NULL DEFAULT '[]',
+    equipment_usage_json TEXT NOT NULL DEFAULT '[]',
+    care_methods_json TEXT NOT NULL DEFAULT '[]',
+    consultation_methods_json TEXT NOT NULL DEFAULT '[]',
+    reservation_methods_json TEXT NOT NULL DEFAULT '[]',
+    topics_json TEXT NOT NULL DEFAULT '[]',
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    analysis_error TEXT NOT NULL DEFAULT '',
+    UNIQUE(hospital_id, url)
+);
+CREATE TABLE IF NOT EXISTS public_collection_status (
+    id INTEGER PRIMARY KEY,
+    hospital_id TEXT NOT NULL REFERENCES hospitals(hospital_id) ON DELETE CASCADE,
+    platform TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    checked_at TEXT,
+    UNIQUE(hospital_id, platform)
+);
 """
 
 
@@ -101,6 +149,74 @@ def _as_date(value: str | None) -> date | None:
 
 def _as_datetime(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value is not None else None
+
+
+def _as_temporal(value: str | None) -> date | datetime | None:
+    if value is None:
+        return None
+    if "T" in value or " " in value:
+        return datetime.fromisoformat(value)
+    return date.fromisoformat(value)
+
+
+def _json_value(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _json_list(value: str | None) -> list:
+    if not value:
+        return []
+    try:
+        decoded = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    return decoded if isinstance(decoded, list) else []
+
+
+def _public_material_from_row(row: sqlite3.Row) -> PublicMaterial:
+    usage = tuple(
+        EquipmentUsage(
+            str(item.get("equipment_name", "")),
+            str(item.get("usage_frequency", "빈도 미확인")),
+            str(item.get("evidence", "")),
+        )
+        for item in _json_list(row["equipment_usage_json"])
+        if isinstance(item, dict) and str(item.get("equipment_name", "")).strip()
+    )
+    evidence = tuple(
+        AnalysisEvidence(
+            str(item.get("category", "general")),
+            str(item.get("source_url", "")),
+            str(item.get("quote", "")),
+            item.get("start_seconds"),
+            item.get("end_seconds"),
+        )
+        for item in _json_list(row["evidence_json"])
+        if isinstance(item, dict) and str(item.get("source_url", "")).strip()
+    )
+    return PublicMaterial(
+        hospital_id=row["hospital_id"],
+        platform=row["platform"],
+        title=row["title"],
+        url=row["url"],
+        description=row["description"],
+        published_at=_as_temporal(row["published_at"]),
+        checked_at=_as_temporal(row["checked_at"]),
+        channel_url=row["channel_url"],
+        collection_status=row["collection_status"],
+        analysis_status=row["analysis_status"],
+        analysis_scope=row["analysis_scope"],
+        summary=row["summary"],
+        treatments=tuple(str(item) for item in _json_list(row["treatments_json"])),
+        equipment_introduced=tuple(str(item) for item in _json_list(row["equipment_introduced_json"])),
+        equipment_usage=usage,
+        care_methods=tuple(str(item) for item in _json_list(row["care_methods_json"])),
+        consultation_methods=tuple(str(item) for item in _json_list(row["consultation_methods_json"])),
+        reservation_methods=tuple(str(item) for item in _json_list(row["reservation_methods_json"])),
+        topics=tuple(str(item) for item in _json_list(row["topics_json"])),
+        evidence=evidence,
+        analysis_error=row["analysis_error"],
+    )
 
 
 class Repository:
@@ -353,3 +469,129 @@ class Repository:
             )
             for row in rows
         ]
+
+    def save_public_material(self, material: PublicMaterial) -> None:
+        self.connection.execute(
+            """INSERT INTO public_materials (
+                   hospital_id, platform, title, url, description, published_at, checked_at,
+                   channel_url, collection_status, analysis_status, analysis_scope, summary,
+                   treatments_json, equipment_introduced_json, equipment_usage_json,
+                   care_methods_json, consultation_methods_json, reservation_methods_json,
+                   topics_json, evidence_json, analysis_error
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(hospital_id, url) DO UPDATE SET
+                   platform=excluded.platform, title=excluded.title, description=excluded.description,
+                   published_at=excluded.published_at, checked_at=excluded.checked_at,
+                   channel_url=excluded.channel_url, collection_status=excluded.collection_status,
+                   analysis_status=excluded.analysis_status, analysis_scope=excluded.analysis_scope,
+                   summary=excluded.summary, treatments_json=excluded.treatments_json,
+                   equipment_introduced_json=excluded.equipment_introduced_json,
+                   equipment_usage_json=excluded.equipment_usage_json, care_methods_json=excluded.care_methods_json,
+                   consultation_methods_json=excluded.consultation_methods_json,
+                   reservation_methods_json=excluded.reservation_methods_json, topics_json=excluded.topics_json,
+                   evidence_json=excluded.evidence_json, analysis_error=excluded.analysis_error""",
+            (
+                material.hospital_id,
+                material.platform,
+                material.title,
+                material.url,
+                material.description,
+                _iso(material.published_at),
+                _iso(material.checked_at),
+                material.channel_url,
+                material.collection_status,
+                material.analysis_status,
+                material.analysis_scope,
+                material.summary,
+                _json_value(list(material.treatments)),
+                _json_value(list(material.equipment_introduced)),
+                _json_value([
+                    {
+                        "equipment_name": item.equipment_name,
+                        "usage_frequency": item.usage_frequency,
+                        "evidence": item.evidence,
+                    }
+                    for item in material.equipment_usage
+                ]),
+                _json_value(list(material.care_methods)),
+                _json_value(list(material.consultation_methods)),
+                _json_value(list(material.reservation_methods)),
+                _json_value(list(material.topics)),
+                _json_value([
+                    {
+                        "category": item.category,
+                        "source_url": item.source_url,
+                        "quote": item.quote,
+                        "start_seconds": item.start_seconds,
+                        "end_seconds": item.end_seconds,
+                    }
+                    for item in material.evidence
+                ]),
+                material.analysis_error,
+            ),
+        )
+
+    def get_public_material(self, hospital_id: str, url: str) -> PublicMaterial | None:
+        row = self.connection.execute(
+            "SELECT * FROM public_materials WHERE hospital_id=? AND url=?",
+            (hospital_id, url),
+        ).fetchone()
+        return _public_material_from_row(row) if row is not None else None
+
+    def list_public_materials(self, hospital_id: str) -> list[PublicMaterial]:
+        rows = self.connection.execute(
+            "SELECT * FROM public_materials WHERE hospital_id=? ORDER BY id", (hospital_id,)
+        ).fetchall()
+        return [_public_material_from_row(row) for row in rows]
+
+    def save_video_analysis(self, hospital_id: str, analysis: VideoAnalysis) -> bool:
+        material = self.get_public_material(hospital_id, analysis.material_url)
+        if material is None:
+            return False
+        self.save_public_material(
+            replace(
+                material,
+                analysis_status=analysis.analysis_status,
+                analysis_scope=analysis.analysis_scope,
+                summary=analysis.summary or material.summary,
+                treatments=analysis.treatments,
+                equipment_introduced=analysis.equipment_introduced,
+                equipment_usage=analysis.equipment_usage,
+                care_methods=analysis.care_methods,
+                consultation_methods=analysis.consultation_methods,
+                reservation_methods=analysis.reservation_methods,
+                topics=analysis.topics,
+                evidence=analysis.evidence,
+                analysis_error=analysis.error_message,
+            )
+        )
+        return True
+
+    def save_public_collection_status(
+        self,
+        hospital_id: str,
+        platform: str,
+        status: str,
+        reason: str = "",
+        checked_at: date | datetime | None = None,
+    ) -> None:
+        self.connection.execute(
+            """INSERT INTO public_collection_status (hospital_id, platform, status, reason, checked_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(hospital_id, platform) DO UPDATE SET
+                 status=excluded.status, reason=excluded.reason, checked_at=excluded.checked_at""",
+            (
+                hospital_id,
+                platform,
+                status,
+                reason,
+                _iso(checked_at or datetime.now(timezone.utc)),
+            ),
+        )
+
+    def list_public_collection_status(self, hospital_id: str) -> list[sqlite3.Row]:
+        rows = self.connection.execute(
+            "SELECT * FROM public_collection_status WHERE hospital_id=? ORDER BY id",
+            (hospital_id,),
+        ).fetchall()
+        return list(rows)
