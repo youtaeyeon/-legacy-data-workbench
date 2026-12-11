@@ -16,7 +16,8 @@ def test_windows_packaging_builds_clean_zip_with_runtime_and_without_local_data_
     script = (ROOT / "scripts" / "package_windows.ps1").read_text(encoding="utf-8")
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
-    assert project["project"]["version"] != "0.2.0"
+    assert project["project"]["version"] == "0.3.1"
+    assert "mock" not in project["project"]["description"].casefold()
     assert "copy_metadata(\"hospital-marketing-mvp\")" in spec
     for forbidden in (".env", "settings.json", "demo-output", "data/source", "fixtures"):
         assert forbidden not in spec

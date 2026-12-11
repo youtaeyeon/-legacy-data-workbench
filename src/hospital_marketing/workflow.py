@@ -189,7 +189,7 @@ class ImportWorkflow:
                 supported = callable(discover) and (mock_mode or provider_id == "mock" or
                              (provider_id == "local-cli" and model_id == "claude"))
                 if not supported:
-                    skipped_reason = "자동 수집은 목업 또는 local-cli claude에서만 지원됩니다."
+                    skipped_reason = "자동 수집은 local-cli claude에서만 지원됩니다."
                 else:
                     new_hospitals = [hospital for hospital in repository.list_hospitals()
                                      if hospital.hospital_id not in existing_ids]

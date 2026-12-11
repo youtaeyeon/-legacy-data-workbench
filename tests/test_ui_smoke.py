@@ -158,14 +158,17 @@ def test_main_window_no_longer_shows_channel_candidate_button(tmp_path):
     window.close()
 
 
-def test_main_window_ai_status_badge_shows_mock_mode(tmp_path):
+def test_main_window_moves_legacy_mock_settings_to_claude_cli_badge(tmp_path):
     _app()
     settings_store = SettingsStore(tmp_path / "settings.json")
     settings_store.save(AppSettings(provider_id="mock", model_id="", mock_mode=True))
     window = MainWindow(settings_store, FakeWorkflow(tmp_path / "dashboard.html"))
+    assert QtCore.QThreadPool.globalInstance().waitForDone(5_000)
+    QtWidgets.QApplication.processEvents()
 
     assert window.ai_status_badge.objectName() == "ai_status_badge"
-    assert window.ai_status_badge.text() == "목업 모드 : 목업"
+    assert window.ai_status_badge.text().startswith("claude-cli : ")
+    assert "목업" not in window.ai_status_badge.text()
     assert window.ai_status_badge.toolTip()
     title_row = window.centralWidget().layout().itemAt(0).layout()
     assert title_row is not None
@@ -447,7 +450,6 @@ def test_settings_dialog_saves_provider_and_key_to_separate_stores(tmp_path, mon
     dialog.provider_combo.setCurrentText("anthropic")
     dialog.model_combo.setCurrentText("claude-test")
     dialog.api_key_edit.setText("secret-ui-key")
-    dialog.mock_mode_checkbox.setChecked(False)
 
     dialog.save_button.click()
 
@@ -750,7 +752,7 @@ def test_provider_error_disables_open_dashboard_when_previous_dashboard_exists(t
     window.close()
 
 
-def test_provider_error_shows_cause_and_mock_mode_fallback(tmp_path):
+def test_provider_error_shows_cause_and_cli_login_guidance(tmp_path):
     _app()
 
     class ProviderFailingWorkflow:
@@ -768,7 +770,8 @@ def test_provider_error_shows_cause_and_mock_mode_fallback(tmp_path):
     _wait_for_import(window)
 
     assert "AI 모델을 찾을 수 없습니다" in window.status_label.text()
-    assert "목업 모드로 다시 실행" in window.status_label.text()
+    assert "AI 설정에서 연결 상태" in window.status_label.text()
+    assert "목업" not in window.status_label.text()
     window.close()
 
 
@@ -776,7 +779,8 @@ def test_settings_default_to_subscription_cli(tmp_path):
     _app()
     dialog = SettingsDialog(SettingsStore(tmp_path / "settings.json"), CredentialStore(), ProviderRegistry())
 
-    assert not dialog.mock_mode_checkbox.isChecked()
+    providers = [dialog.provider_combo.itemText(index) for index in range(dialog.provider_combo.count())]
+    assert "mock" not in providers
     assert dialog.provider_combo.currentText() == "local-cli"
     assert dialog.model_combo.currentText() == "claude"
 
@@ -861,7 +865,7 @@ def test_large_source_file_in_real_ai_mode_continues_after_confirmation(tmp_path
     assert "큰 원본 파일" in window.status_label.text()
 
 
-def test_large_source_file_in_mock_mode_runs_without_confirmation_and_shows_warning(tmp_path, monkeypatch):
+def test_legacy_mock_settings_still_ask_before_large_source_files(tmp_path, monkeypatch):
     from hospital_marketing.documents.size_warnings import LARGE_SOURCE_FILE_THRESHOLD_BYTES
 
     _app()
@@ -873,21 +877,17 @@ def test_large_source_file_in_mock_mode_runs_without_confirmation_and_shows_warn
     settings_store.save(AppSettings(enabled_extensions=(".txt",), provider_id="mock", model_id="", mock_mode=True))
     workflow = FakeWorkflow(target / "dashboard" / "index.html")
     window = MainWindow(settings_store, workflow)
-    monkeypatch.setattr(
-        window,
-        "_confirm_large_source_files",
-        lambda _files: pytest.fail("목업 모드에서는 확인 창을 띄우지 않습니다."),
-        raising=False,
-    )
+    asked = []
+    monkeypatch.setattr(window, "_confirm_large_source_files", lambda files: asked.append(files) or False, raising=False)
     window.source_path_edit.setText(str(source))
     window.target_path_edit.setText(str(target))
 
     window.run_button.click()
     _wait_for_import(window)
 
-    assert len(workflow.calls) == 1
-    assert "실제 AI로 실행하면" in window.status_label.text()
-    assert "large.txt" in window.status_label.text()
+    assert len(asked) == 1
+    assert workflow.calls == []
+    assert "취소" in window.status_label.text()
 
 
 def test_import_runs_off_ui_thread_and_keeps_window_responsive(tmp_path):

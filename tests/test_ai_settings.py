@@ -415,7 +415,8 @@ def test_connection_test_without_key_does_not_send_http_request(tmp_path, monkey
 def test_model_selector_has_recommendations_and_accepts_direct_input(tmp_path):
     _app()
     dialog = _dialog(tmp_path)
-    assert dialog.model_combo.isEditable()
+    assert not dialog.model_combo.isEditable()
+    dialog.api_radio.click()
     expected = {
         "openai": ("gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"),
         "anthropic": ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
@@ -446,7 +447,9 @@ def test_connection_mode_radio_buttons_switch_visible_sections(tmp_path):
     assert dialog.subscription_panel.isVisibleTo(dialog)
     assert dialog.check_cli_install_button.isVisibleTo(dialog)
     assert not dialog.api_options_panel.isVisibleTo(dialog)
-    assert not dialog.mock_message.isVisibleTo(dialog)
+    assert [button.text() for button in dialog.connection_mode_group.buttons()] == [
+        "구독 계정 연결 (권장)", "API 키 사용 (선택)",
+    ]
 
     dialog.api_radio.click()
     QtWidgets.QApplication.processEvents()
@@ -457,14 +460,6 @@ def test_connection_mode_radio_buttons_switch_visible_sections(tmp_path):
     assert dialog.model_combo.isVisibleTo(dialog)
     dialog.api_provider_combo.setCurrentText("gemini")
     assert dialog.model_combo.currentText() == "gemini-3.5-flash-lite"
-
-    dialog.mock_radio.click()
-    QtWidgets.QApplication.processEvents()
-    assert dialog.mock_message.isVisibleTo(dialog)
-    assert not dialog.check_cli_install_button.isVisibleTo(dialog)
-    assert not dialog.api_options_panel.isVisibleTo(dialog)
-    assert not dialog.subscription_panel.isVisibleTo(dialog)
-
 
 def test_api_radio_selection_saves_provider_and_gemini_default_model(tmp_path):
     _app()
@@ -526,7 +521,6 @@ def test_local_cli_settings_use_allowlisted_cli_without_api_key(tmp_path):
     assert [dialog.model_combo.itemText(i) for i in range(dialog.model_combo.count())] == ["claude", "codex", "gemini"]
     assert not dialog.model_combo.isEditable()
     assert not dialog.api_key_edit.isEnabled()
-    assert not dialog.mock_mode_checkbox.isEnabled()
     assert dialog.key_status_label.text() == "사용 안 함"
     assert "구독 계정 연결" in dialog.message_label.text()
     assert "약관" in dialog.message_label.text()
@@ -640,7 +634,7 @@ def test_missing_local_cli_blocks_save_and_shows_official_install_guide(tmp_path
 
     dialog.save_button.click()
 
-    assert dialog.settings_store.load().provider_id == "mock"
+    assert dialog.settings_store.load().model_id == "claude"  # 저장이 막혀 기존 값 유지
     assert messages
     assert "npm.cmd install -g @openai/codex" in messages[0][1]
     assert "Node.js" in messages[0][1]
@@ -740,6 +734,7 @@ def test_local_cli_install_and_login_actions_follow_confirmation_and_auth_state(
 def test_key_status_shows_presence_without_revealing_saved_key(tmp_path):
     _app()
     dialog = _dialog(tmp_path, credentials=FakeCredentials(saved_key="secret-test-key"))
+    dialog.api_radio.click()
 
     assert dialog.key_status_label.text() == "저장됨"
     assert "secret-test-key" not in dialog.key_status_label.text()
@@ -785,31 +780,18 @@ def test_settings_guide_explains_keys_mock_cost_and_privacy(tmp_path, monkeypatc
     assert "developers.openai.com/api/docs/models" in text
     assert "platform.claude.com/docs/en/models/overview" in text
     assert "ai.google.dev/gemini-api/docs/models" in text
-    assert "목업 모드" in text and "비용" in text
+    assert "목업" not in text and "비용" in text
     assert "실제 회사 자료" in text
 
 
-def test_mock_provider_explains_that_no_external_connection_is_made(tmp_path, monkeypatch):
+def test_mock_provider_is_not_offered_to_users(tmp_path):
     _app()
-    notices = []
-    monkeypatch.setattr(
-        QtWidgets.QMessageBox,
-        "information",
-        lambda _parent, title, text: notices.append((title, text)),
-    )
-    client = FakeHttpClient()
-    dialog = _dialog(tmp_path, client=client)
-    dialog.show()
-    QtWidgets.QApplication.processEvents()
-    dialog.provider_combo.setCurrentText("mock")
+    dialog = _dialog(tmp_path)
+    providers = [dialog.provider_combo.itemText(i) for i in range(dialog.provider_combo.count())]
 
-    dialog.test_connection_button.click()
-
-    assert client.calls == []
-    assert notices
-    assert "목업 모드" in notices[0][1]
-    assert "외부" in notices[0][1]
-    assert "목업 모드" in dialog.connection_status_label.text()
+    assert "mock" not in providers
+    assert dialog.provider_combo.currentText() == "local-cli"
+    assert dialog.subscription_radio.isChecked()
     dialog.close()
 
 

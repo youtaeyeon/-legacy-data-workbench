@@ -5,9 +5,9 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_release_version_is_bumped_past_020():
+def test_release_version_is_bumped_past_v030():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == "0.3.0"
+    assert project["project"]["version"] == "0.3.1"
 
 
 def test_app_and_dashboard_use_dashboard_branding():
@@ -38,5 +38,6 @@ def test_readme_uses_new_executable_name_and_preserves_identifiers():
 
     assert "# 병원 마케팅 대시보드" in readme
     assert "dist-win\\marketing_dashboard\\marketing_dashboard.exe" in readme
+    assert "목업 모드" not in readme
     assert "hospital-marketing-mvp" in settings
     assert 'SERVICE_NAME = "hospital-marketing-mvp"' in credentials
