@@ -11,7 +11,7 @@ def _as_text(value: date | datetime | str | None) -> str | None:
 
 def compare_hospital(incoming: Hospital, stored: Hospital) -> list[FieldChange]:
     changes: list[FieldChange] = []
-    for field_name in ("hospital_name", "region", "contract_date", "source_updated_at"):
+    for field_name in ("hospital_name", "region", "address", "contract_date", "source_updated_at"):
         incoming_value = getattr(incoming, field_name)
         stored_value = getattr(stored, field_name)
         if incoming_value is None:

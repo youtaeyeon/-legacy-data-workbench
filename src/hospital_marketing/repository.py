@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS hospitals (
     hospital_id TEXT PRIMARY KEY,
     hospital_name TEXT NOT NULL,
     region TEXT,
+    address TEXT,
     contract_date TEXT,
     source_updated_at TEXT
 );
@@ -118,6 +119,9 @@ class Repository:
 
     def initialize(self) -> None:
         self.connection.executescript(SCHEMA)
+        hospital_columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(hospitals)")}
+        if "address" not in hospital_columns:
+            self.connection.execute("ALTER TABLE hospitals ADD COLUMN address TEXT")
         channel_columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(channels)")}
         if "source" not in channel_columns:
             self.connection.execute("ALTER TABLE channels ADD COLUMN source TEXT NOT NULL DEFAULT '원본'")
@@ -141,17 +145,19 @@ class Repository:
 
     def upsert_hospital(self, hospital: Hospital) -> None:
         self.connection.execute(
-            """INSERT INTO hospitals (hospital_id, hospital_name, region, contract_date, source_updated_at)
-               VALUES (?, ?, ?, ?, ?)
+            """INSERT INTO hospitals (hospital_id, hospital_name, region, address, contract_date, source_updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(hospital_id) DO UPDATE SET
                  hospital_name=excluded.hospital_name,
                  region=excluded.region,
+                 address=excluded.address,
                  contract_date=excluded.contract_date,
                  source_updated_at=excluded.source_updated_at""",
             (
                 hospital.hospital_id,
                 hospital.hospital_name,
                 hospital.region,
+                hospital.address,
                 _iso(hospital.contract_date),
                 _iso(hospital.source_updated_at),
             ),
@@ -169,6 +175,7 @@ class Repository:
             row["region"],
             _as_date(row["contract_date"]),
             _as_datetime(row["source_updated_at"]),
+            row["address"],
         )
 
     def list_hospitals(self) -> list[Hospital]:
@@ -180,6 +187,7 @@ class Repository:
                 row["region"],
                 _as_date(row["contract_date"]),
                 _as_datetime(row["source_updated_at"]),
+                row["address"],
             )
             for row in rows
         ]

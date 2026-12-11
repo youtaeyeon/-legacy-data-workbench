@@ -28,6 +28,8 @@ from ..documents.size_warnings import (
 from ..diagnostics import get_logger, log_exception
 from ..settings import AppSettings, SettingsStore
 from ..outputs.dashboard import refresh_dashboard
+from ..outputs.generate import generate_outputs
+from ..channel_discovery import register_hospital_with_channels
 from ..repository import Repository
 
 from ..version import APP_VERSION
@@ -119,7 +121,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._cancel_event = Event()
         self._ai_status_worker: _AIStatusWorker | None = None
         self.setWindowTitle(f"병원 마케팅 대시보드 · v{APP_VERSION}")
-        self.resize(900, 500)
+        self.resize(920, 580)
         self.setMinimumWidth(780)
 
         settings = self.settings_store.load()
@@ -212,20 +214,48 @@ class MainWindow(QtWidgets.QMainWindow):
         self.paths_group.installEventFilter(self)
         layout.addWidget(self.paths_group)
 
-        self.hospital_research_group = QtWidgets.QGroupBox("병원 온라인 조사")
-        research_layout = QtWidgets.QHBoxLayout(self.hospital_research_group)
+        self.hospital_research_group = QtWidgets.QGroupBox("병원 온라인 조사 · 직접 등록")
+        research_layout = QtWidgets.QGridLayout(self.hospital_research_group)
+        research_layout.setHorizontalSpacing(10)
+        research_layout.setVerticalSpacing(8)
         self.hospital_name_label = QtWidgets.QLabel("병원명")
         self.hospital_name_edit = QtWidgets.QLineEdit()
         self.hospital_name_edit.setObjectName("hospital_name_edit")
         self.hospital_name_edit.setAccessibleName("탐색할 병원명")
-        self.hospital_name_edit.setPlaceholderText("공식 홈페이지·SNS를 찾을 병원명")
+        self.hospital_name_edit.setPlaceholderText("공식 홈페이지·SNS를 찾거나 등록할 병원명")
         self.hospital_name_label.setBuddy(self.hospital_name_edit)
+
+        self.hospital_region_label = QtWidgets.QLabel("지역")
+        self.hospital_region_edit = QtWidgets.QLineEdit()
+        self.hospital_region_edit.setObjectName("hospital_region_edit")
+        self.hospital_region_edit.setAccessibleName("병원 지역")
+        self.hospital_region_edit.setPlaceholderText("예: 서울 강남구")
+        self.hospital_region_label.setBuddy(self.hospital_region_edit)
+
+        self.hospital_address_label = QtWidgets.QLabel("주소")
+        self.hospital_address_edit = QtWidgets.QLineEdit()
+        self.hospital_address_edit.setObjectName("hospital_address_edit")
+        self.hospital_address_edit.setAccessibleName("병원 주소")
+        self.hospital_address_edit.setPlaceholderText("동명 병원·지점 구분용 주소 (선택)")
+        self.hospital_address_label.setBuddy(self.hospital_address_edit)
+
         self.hospital_discovery_button = QtWidgets.QPushButton("공식 홈페이지·SNS 탐색")
         self.hospital_discovery_button.setObjectName("hospital_discovery_button")
         self.hospital_discovery_button.clicked.connect(self._open_hospital_discovery)
-        research_layout.addWidget(self.hospital_name_label)
-        research_layout.addWidget(self.hospital_name_edit, 1)
-        research_layout.addWidget(self.hospital_discovery_button)
+        self.hospital_register_button = QtWidgets.QPushButton("병원 직접 등록")
+        self.hospital_register_button.setObjectName("hospital_register_button")
+        self.hospital_register_button.clicked.connect(self._register_hospital_directly)
+
+        research_layout.addWidget(self.hospital_name_label, 0, 0)
+        research_layout.addWidget(self.hospital_name_edit, 0, 1)
+        research_layout.addWidget(self.hospital_region_label, 0, 2)
+        research_layout.addWidget(self.hospital_region_edit, 0, 3)
+        research_layout.addWidget(self.hospital_discovery_button, 0, 4)
+        research_layout.addWidget(self.hospital_address_label, 1, 0)
+        research_layout.addWidget(self.hospital_address_edit, 1, 1, 1, 3)
+        research_layout.addWidget(self.hospital_register_button, 1, 4)
+        research_layout.setColumnStretch(1, 2)
+        research_layout.setColumnStretch(3, 1)
         layout.addWidget(self.hospital_research_group)
 
         self.extensions_group = QtWidgets.QGroupBox("읽을 파일 확장자")
@@ -315,25 +345,124 @@ class MainWindow(QtWidgets.QMainWindow):
             return LocalCLIProvider("claude")
         return None
 
+    def _effective_target_dir(self, settings: AppSettings) -> Path | None:
+        target_text = self.target_path_edit.text().strip()
+        if target_text:
+            return Path(target_text)
+        return settings.target_dir
+
     def _open_hospital_discovery(self) -> None:
         hospital_name = self.hospital_name_edit.text().strip()
         if not hospital_name:
             self.status_label.setText("탐색할 병원명을 입력해 주세요.")
             self.hospital_name_edit.setFocus()
             return
-        provider = self._hospital_discovery_provider(self.settings_store.load())
+        region = self.hospital_region_edit.text().strip()
+        address = self.hospital_address_edit.text().strip()
+        settings = self.settings_store.load()
+        provider = self._hospital_discovery_provider(settings)
         if provider is None:
             message = "공식 홈페이지·SNS 탐색은 구독 연동 Claude CLI에서만 지원합니다. AI 설정에서 Claude CLI를 선택해 주세요."
             self.status_label.setText(message)
             QtWidgets.QMessageBox.information(self, "온라인 조사 미지원", message)
             return
-        dialog = HospitalChannelSearchDialog(provider, hospital_name, parent=self)
+        target_dir = self._effective_target_dir(settings)
+        registered_products = tuple(
+            keyword.term for keyword in settings.product_keywords if keyword.enabled
+        )
+        dialog = HospitalChannelSearchDialog(
+            provider,
+            hospital_name,
+            region=region,
+            address=address,
+            target_dir=target_dir,
+            registered_products=registered_products,
+            parent=self,
+        )
         dialog.start_search()
         dialog.exec()
-        if dialog.candidates:
+        registration = getattr(dialog, "registration_result", None)
+        if registration is not None:
+            action = "등록" if registration.created else "업데이트"
+            self.status_label.setText(
+                f"{registration.hospital.hospital_name} {action} 완료 "
+                f"(ID: {registration.hospital.hospital_id} · 공식 채널 {registration.registered_channel_count}개 · "
+                f"확인 필요 후보 {registration.pending_candidate_count}개)"
+            )
+            if target_dir is not None:
+                if settings.target_dir != target_dir:
+                    self.settings_store.save(replace(settings, target_dir=target_dir))
+                self._set_dashboard_path(target_dir / "dashboard" / "index.html")
+            return
+        search_result = getattr(dialog, "search_result", None)
+        if search_result is not None:
+            if search_result.candidates:
+                self.status_label.setText(
+                    f"{hospital_name} 온라인 조사 완료 · {search_result.status_label} · "
+                    f"후보 {len(search_result.candidates)}개를 확인했습니다."
+                )
+            else:
+                self.status_label.setText(
+                    f"{hospital_name} 온라인 조사 결과 · {search_result.status_label}"
+                )
+        elif dialog.candidates:
             self.status_label.setText(
                 f"{hospital_name} 온라인 조사 완료 · 공식 홈페이지·SNS 후보 {len(dialog.candidates)}개를 확인하세요."
             )
+
+    def _register_hospital_directly(self) -> None:
+        from ..ai.mock import MockProvider
+
+        hospital_name = self.hospital_name_edit.text().strip()
+        if not hospital_name:
+            self.status_label.setText("등록할 병원명을 입력해 주세요.")
+            self.hospital_name_edit.setFocus()
+            return
+        settings = self.settings_store.load()
+        target_dir = self._effective_target_dir(settings)
+        if target_dir is None:
+            self.status_label.setText("병원을 등록할 Target · 결과 저장 폴더를 지정해 주세요.")
+            self.target_path_edit.setFocus()
+            return
+        region = self.hospital_region_edit.text().strip() or None
+        address = self.hospital_address_edit.text().strip() or None
+        registered_products = tuple(
+            keyword.term for keyword in settings.product_keywords if keyword.enabled
+        )
+        repository = Repository(target_dir / "data" / "app.db")
+        try:
+            repository.initialize()
+            registration = register_hospital_with_channels(
+                repository,
+                hospital_name=hospital_name,
+                region=region,
+                address=address,
+            )
+            try:
+                refresh_dashboard(repository, target_dir, registered_products=registered_products)
+                generate_outputs(
+                    repository,
+                    target_dir,
+                    MockProvider(),
+                    registered_products=registered_products,
+                    reuse_summaries=True,
+                )
+            except OSError:
+                self.status_label.setText("병원은 등록했지만 결과물 갱신에 실패했습니다. Target 폴더를 확인해 주세요.")
+                return
+        except ValueError as exc:
+            self.status_label.setText(str(exc))
+            return
+        finally:
+            repository.close()
+        updated_settings = replace(settings, target_dir=target_dir)
+        self.settings_store.save(updated_settings)
+        self._set_dashboard_path(target_dir / "dashboard" / "index.html")
+        action = "신규 등록" if registration.created else "업데이트"
+        self.status_label.setText(
+            f"{registration.hospital.hospital_name} {action} 완료 (ID: {registration.hospital.hospital_id}) · "
+            "대시보드·위키·엑셀을 갱신했습니다."
+        )
 
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
         if watched is self.paths_group and event.type() in (

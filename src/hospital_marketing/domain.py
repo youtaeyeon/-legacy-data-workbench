@@ -9,6 +9,7 @@ class Hospital:
     region: str | None = None
     contract_date: date | None = None
     source_updated_at: datetime | None = None
+    address: str | None = None
 
 
 @dataclass(frozen=True)
