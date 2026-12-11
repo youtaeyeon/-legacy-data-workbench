@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from ..ai.base import AIProvider
 from ..ai.mock import MockProvider
 from ..domain import Channel, ContentItem, EquipmentDelivery, Hospital, MarketingMaterial, PublicMaterial
+from ..public_content import has_verified_evidence, requires_timestamp_evidence, valid_evidence_entries
 from .scripts import NOTICE
 
 
@@ -20,8 +21,12 @@ def _safe_url(value: str) -> str | None:
     return value.strip()
 
 
-def _analysis_value(values: tuple[str, ...]) -> str:
-    return ", ".join(_text(value) for value in values) if values else "확인된 항목 없음"
+def _analysis_value(values: tuple[str, ...], *, verified: bool = True) -> str:
+    if not values:
+        return "확인된 항목 없음"
+    if not verified:
+        return "미확인 (근거 없음)"
+    return ", ".join(_text(value) for value in values)
 
 
 def _seconds(value: float | None) -> str:
@@ -36,6 +41,8 @@ def _seconds(value: float | None) -> str:
 def _public_material_lines(material: PublicMaterial) -> list[str]:
     url = _safe_url(material.url)
     title = f"[{_text(material.title)}]({url})" if url else _text(material.title)
+    require_timestamp = requires_timestamp_evidence(material.is_video, material.analysis_scope)
+    verified_evidence = valid_evidence_entries(material.evidence, require_timestamp=require_timestamp)
     lines = [
         f"### {title}",
         "",
@@ -49,28 +56,35 @@ def _public_material_lines(material: PublicMaterial) -> list[str]:
         lines.append(f"- 설명: {_text(material.description)}")
     if material.summary:
         lines.extend([f"- 요약: {_text(material.summary)}"])
-    lines.extend([
-        f"- 주요 치료·시술: {_analysis_value(material.treatments)}",
-        f"- 공개 소개 장비: {_analysis_value(material.equipment_introduced)}",
-        f"- 진료 방식: {_analysis_value(material.care_methods)}",
-        f"- 상담 방식: {_analysis_value(material.consultation_methods)}",
-        f"- 예약 방식: {_analysis_value(material.reservation_methods)}",
-        f"- 콘텐츠 주제: {_analysis_value(material.topics)}",
-    ])
+    for label, field_name, values in (
+        ("주요 치료·시술", "treatments", material.treatments),
+        ("공개 소개 장비", "equipment_introduced", material.equipment_introduced),
+        ("진료 방식", "care_methods", material.care_methods),
+        ("상담 방식", "consultation_methods", material.consultation_methods),
+        ("예약 방식", "reservation_methods", material.reservation_methods),
+        ("콘텐츠 주제", "topics", material.topics),
+    ):
+        verified = has_verified_evidence(verified_evidence, field_name, require_timestamp=require_timestamp)
+        lines.append(f"- {label}: {_analysis_value(values, verified=verified)}")
     if material.equipment_usage:
-        lines.append("- 실제 사용 빈도 관찰:")
-        lines.extend(
-            f"  - {_text(item.equipment_name)}: {_text(item.usage_frequency)}"
-            + (f" ({_text(item.evidence)})" if item.evidence else "")
-            for item in material.equipment_usage
-        )
+        if has_verified_evidence(verified_evidence, "equipment_usage", require_timestamp=require_timestamp):
+            lines.append("- 실제 사용 빈도 관찰:")
+            lines.extend(
+                f"  - {_text(item.equipment_name)}: {_text(item.usage_frequency)}"
+                + (f" ({_text(item.evidence)})" if item.evidence else "")
+                for item in material.equipment_usage
+            )
+        else:
+            lines.append("- 실제 사용 빈도 관찰: 미확인 (근거 없음)")
     if material.analysis_error:
         lines.append(f"- 분석 안내: {_text(material.analysis_error)}")
-    if material.evidence:
+    if verified_evidence:
         lines.append("- 근거:")
-        for evidence in material.evidence:
+        for evidence in verified_evidence:
             evidence_url = _safe_url(evidence.source_url)
-            source = f"[{_text(evidence.category)}]({evidence_url})" if evidence_url else _text(evidence.category)
+            if not evidence_url:
+                continue
+            source = f"[{_text(evidence.category)}]({evidence_url})"
             timestamp = ""
             if evidence.start_seconds is not None:
                 timestamp = f" · {_seconds(evidence.start_seconds)}"

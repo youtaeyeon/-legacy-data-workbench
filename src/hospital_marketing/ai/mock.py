@@ -108,7 +108,13 @@ class MockProvider:
                     "care_methods": ["대면 진료"],
                     "consultation_methods": ["전화 상담"],
                     "reservation_methods": ["온라인 예약"],
-                    "evidence": [{"category": "operation", "source_url": f"{homepage}/treatments", "quote": "상담·예약 안내"}],
+                    "evidence": [
+                        {"category": "treatments", "source_url": f"{homepage}/treatments", "quote": "주요 치료: 목업 레이저 치료"},
+                        {"category": "care_methods", "source_url": f"{homepage}/treatments", "quote": "대면 진료 안내"},
+                        {"category": "consultation_methods", "source_url": f"{homepage}/treatments", "quote": "전화 상담 안내"},
+                        {"category": "reservation_methods", "source_url": f"{homepage}/treatments", "quote": "온라인 예약 안내"},
+                        {"category": "topics", "source_url": f"{homepage}/treatments", "quote": "치료 안내·상담·예약 페이지"},
+                    ],
                 },
                 {
                     "platform": "유튜브",
@@ -126,6 +132,9 @@ class MockProvider:
                     "published_at": "2026-11-03",
                     "channel_url": instagram,
                     "topics": ["병원 운영", "진료실"],
+                    "evidence": [
+                        {"category": "topics", "source_url": f"{instagram}/p/public-material-2", "quote": "병원 운영·진료실 소개 게시물"},
+                    ],
                 },
             ],
         }, ensure_ascii=False)
@@ -150,9 +159,13 @@ class MockProvider:
             "reservation_methods": ["온라인 예약"],
             "topics": ["치료실 소개", "상담", "예약"],
             "evidence": [
-                {"category": "treatment", "source_url": material.url, "start_seconds": 18, "end_seconds": 31, "quote": "치료실 소개"},
+                {"category": "treatments", "source_url": material.url, "start_seconds": 18, "end_seconds": 31, "quote": "치료실 소개"},
                 {"category": "equipment_introduced", "source_url": material.url, "start_seconds": 34, "end_seconds": 45, "quote": "목업 레이저 장비 소개"},
-                {"category": "operation", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "상담·예약 안내"},
+                {"category": "equipment_usage", "source_url": material.url, "start_seconds": 18, "end_seconds": 31, "quote": "목업 레이저 장비 사용 장면 2회 확인"},
+                {"category": "care_methods", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "대면 진료 안내"},
+                {"category": "consultation_methods", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "전화 상담 안내"},
+                {"category": "reservation_methods", "source_url": material.url, "start_seconds": 52, "end_seconds": 63, "quote": "온라인 예약 안내"},
+                {"category": "topics", "source_url": material.url, "start_seconds": 5, "end_seconds": 15, "quote": "치료실 소개·상담·예약 안내"},
             ],
         }, ensure_ascii=False)
 

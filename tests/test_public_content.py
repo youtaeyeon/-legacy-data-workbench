@@ -1,11 +1,25 @@
+import json
+import os
+import re
+import subprocess
 from datetime import date, datetime, timezone
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6 import QtQml, QtWidgets
+
+from hospital_marketing.ai.adapters.local_cli_provider import LocalCLIProvider
 from hospital_marketing.ai.mock import MockProvider
 from hospital_marketing.domain import AnalysisEvidence, EquipmentUsage, Hospital, PublicMaterial
+from hospital_marketing.outputs.dashboard import render_dashboard
+from hospital_marketing.outputs.markdown import render_hospital_markdown
 from hospital_marketing.public_content import (
     ANALYSIS_COMPLETED,
+    ANALYSIS_METADATA_ONLY,
     ANALYSIS_SCOPE_AUDIO_VISUAL,
+    ANALYSIS_SCOPE_METADATA,
     COLLECTION_ACCESS_RESTRICTED,
+    COLLECTION_AVAILABLE,
     parse_public_material_response,
     parse_video_analysis_response,
 )
@@ -28,6 +42,11 @@ def test_public_material_parser_keeps_non_product_material_and_video_evidence():
                 "treatments": ["레이저 치료"],
                 "consultation_methods": ["전화 상담"],
                 "reservation_methods": ["온라인 예약"],
+                "evidence": [
+                    {"category": "treatments", "source_url": "https://clinic.example.test/guide", "quote": "레이저 치료 안내"},
+                    {"category": "consultation_methods", "source_url": "https://clinic.example.test/guide", "quote": "전화 상담"},
+                    {"category": "reservation_methods", "source_url": "https://clinic.example.test/guide", "quote": "온라인 예약"},
+                ],
             },
             {
                 "platform": "YouTube",
@@ -51,6 +70,8 @@ def test_public_material_parser_keeps_non_product_material_and_video_evidence():
     assert len(materials) == 2
     assert materials[0].title == "진료·상담·예약 안내"
     assert materials[0].treatments == ("레이저 치료",)
+    assert materials[0].consultation_methods == ("전화 상담",)
+    assert materials[0].reservation_methods == ("온라인 예약",)
     assert materials[0].checked_at == datetime(2026, 12, 11, 0, 0, tzinfo=timezone.utc)
     assert materials[1].analysis_status == "metadata_only"
     assert materials[1].analysis_scope == "metadata"
@@ -68,6 +89,8 @@ def test_video_analysis_parser_preserves_timestamped_source_and_usage_frequency(
             "equipment_usage": [{"equipment_name": "레이저 장비", "usage_frequency": "장면 2회", "evidence": "실제 사용 장면"}],
             "evidence": [
                 {"category": "equipment_introduced", "source_url": "https://youtube.com/watch?v=mock-1", "start_seconds": 18, "end_seconds": 31, "quote": "장비 소개"},
+                {"category": "treatments", "source_url": "https://youtube.com/watch?v=mock-1", "start_seconds": 5, "end_seconds": 15, "quote": "레이저 치료 설명"},
+                {"category": "equipment_usage", "source_url": "https://youtube.com/watch?v=mock-1", "start_seconds": 40, "end_seconds": 55, "quote": "사용 장면 2회"},
             ],
         },
         "https://youtube.com/watch?v=mock-1",
@@ -75,10 +98,327 @@ def test_video_analysis_parser_preserves_timestamped_source_and_usage_frequency(
 
     assert analysis.analysis_status == ANALYSIS_COMPLETED
     assert analysis.analysis_scope == ANALYSIS_SCOPE_AUDIO_VISUAL
+    assert analysis.treatments == ("레이저 치료",)
+    assert analysis.equipment_introduced == ("레이저 장비",)
     assert analysis.equipment_usage == (EquipmentUsage("레이저 장비", "장면 2회", "실제 사용 장면"),)
     assert analysis.evidence[0] == AnalysisEvidence(
         "equipment_introduced", "https://youtube.com/watch?v=mock-1", "장비 소개", 18.0, 31.0
     )
+
+
+def test_claude_public_materials_prompt_and_response_include_analysis_fields_and_evidence(tmp_path, monkeypatch):
+    captured_prompts = []
+    claude_response = {
+        "channels": [
+            {
+                "platform": "홈페이지",
+                "channel_name": "목업 피부과 공식 홈페이지",
+                "url": "https://mock-clinic.example.test",
+                "evidence": "주소 일치",
+                "confidence": 0.95,
+            }
+        ],
+        "materials": [
+            {
+                "platform": "홈페이지",
+                "title": "진료과목 및 예약 안내",
+                "url": "https://mock-clinic.example.test/care",
+                "description": "공개 진료 안내",
+                "published_at": "2026-11-04",
+                "checked_at": "2026-12-11T09:00:00Z",
+                "channel_url": "https://mock-clinic.example.test",
+                "collection_status": "available",
+                "summary": "피부 레이저 치료와 네이버·전화 예약 안내",
+                "treatments": ["색소 레이저 치료"],
+                "equipment_introduced": ["목업 레이저 A"],
+                "care_methods": ["원장 직접 진료"],
+                "consultation_methods": ["카카오톡 상담", "전화 상담"],
+                "reservation_methods": ["네이버 예약"],
+                "topics": ["진료 안내", "예약 방법"],
+                "evidence": [
+                    {"category": "treatments", "source_url": "https://mock-clinic.example.test/care", "quote": "색소 레이저 치료"},
+                    {"category": "equipment_introduced", "source_url": "https://mock-clinic.example.test/care", "quote": "보유 장비: 목업 레이저 A"},
+                    {"category": "care_methods", "source_url": "https://mock-clinic.example.test/care", "quote": "원장 직접 진료"},
+                    {"category": "consultation_methods", "source_url": "https://mock-clinic.example.test/care", "quote": "카카오톡·전화 상담"},
+                    {"category": "reservation_methods", "source_url": "https://mock-clinic.example.test/care", "quote": "네이버 예약 가능"},
+                    {"category": "topics", "source_url": "https://mock-clinic.example.test/care", "quote": "진료 및 예약 안내 페이지"},
+                ],
+            }
+        ],
+        "posts": [],
+        "restricted_platforms": [{"platform": "인스타그램", "reason": "로그인 필요", "url": "https://instagram.com/mock-clinic"}],
+    }
+
+    def fake_run(args, **kwargs):
+        prompt = kwargs.get("input") or args[2]
+        captured_prompts.append(json.loads(prompt))
+        return subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps({"result": json.dumps(claude_response, ensure_ascii=False)}, ensure_ascii=False),
+            "",
+        )
+
+    monkeypatch.setattr("hospital_marketing.ai.adapters.local_cli_provider.find_executable", lambda _name: "/bin/claude")
+    monkeypatch.setattr("hospital_marketing.ai.adapters.local_cli_provider.subprocess.run", fake_run)
+
+    raw = LocalCLIProvider("claude", temp_dir=tmp_path).collect_public_materials(
+        Hospital("MOCK-001", "목업 피부과", "서울 강남구", address="서울특별시 강남구 테헤란로 101")
+    )
+
+    schema_material = captured_prompts[0]["response_schema"]["materials"][0]
+    for field in (
+        "treatments",
+        "equipment_introduced",
+        "equipment_usage",
+        "care_methods",
+        "consultation_methods",
+        "reservation_methods",
+        "topics",
+        "evidence",
+        "collection_status",
+    ):
+        assert field in schema_material
+        assert field in captured_prompts[0]["task"]
+
+    materials, restrictions, discarded = parse_public_material_response(raw, "MOCK-001")
+    assert discarded == 0
+    assert len(materials) == 1
+    material = materials[0]
+    assert material.treatments == ("색소 레이저 치료",)
+    assert material.equipment_introduced == ("목업 레이저 A",)
+    assert material.care_methods == ("원장 직접 진료",)
+    assert material.consultation_methods == ("카카오톡 상담", "전화 상담")
+    assert material.reservation_methods == ("네이버 예약",)
+    assert material.topics == ("진료 안내", "예약 방법")
+    assert len(material.evidence) == 6
+    assert all(item.source_url == "https://mock-clinic.example.test/care" for item in material.evidence)
+    assert [(item.platform, item.reason) for item in restrictions] == [("인스타그램", "로그인 필요")]
+
+
+def test_parser_drops_unverified_claims_without_valid_source_url_or_video_timestamp():
+    payload = {
+        "materials": [
+            {
+                "platform": "홈페이지",
+                "title": "근거 누락 페이지",
+                "url": "https://clinic.example.test/unverified",
+                "treatments": ["근거 있는 치료"],
+                "equipment_introduced": ["근거 없는 장비"],
+                "care_methods": ["잘못된 URL 진료"],
+                "reservation_methods": ["근거 없는 예약"],
+                "evidence": [
+                    {"category": "treatments", "source_url": "https://clinic.example.test/unverified", "quote": "치료 소개"},
+                    {"category": "care_methods", "source_url": "javascript:alert(1)", "quote": "잘못된 스킴"},
+                    {"category": "reservation_methods", "quote": "source_url 누락"},
+                ],
+            }
+        ]
+    }
+    materials, _restrictions, discarded = parse_public_material_response(payload, "MOCK-001")
+    assert discarded == 0
+    material = materials[0]
+    assert material.treatments == ("근거 있는 치료",)
+    assert material.equipment_introduced == ()
+    assert material.care_methods == ()
+    assert material.reservation_methods == ()
+    assert len(material.evidence) == 1
+    assert material.evidence[0].source_url == "https://clinic.example.test/unverified"
+    assert material.analysis_error
+
+    audio_visual = parse_video_analysis_response(
+        {
+            "analysis_status": "completed",
+            "analysis_scope": "audio_visual",
+            "summary": "영상 분석",
+            "treatments": ["타임스탬프 있는 치료"],
+            "equipment_introduced": ["타임스탬프 없는 장비"],
+            "equipment_usage": [{"equipment_name": "타임스탬프 없는 장비", "usage_frequency": "3회", "evidence": "추정"}],
+            "evidence": [
+                {"category": "treatments", "source_url": "https://youtube.com/watch?v=mock-2", "start_seconds": 12, "end_seconds": 25, "quote": "치료 설명"},
+                {"category": "equipment_introduced", "source_url": "https://youtube.com/watch?v=mock-2", "quote": "시간대 없음"},
+            ],
+        },
+        "https://youtube.com/watch?v=mock-2",
+    )
+    assert audio_visual.treatments == ("타임스탬프 있는 치료",)
+    assert audio_visual.equipment_introduced == ()
+    assert audio_visual.equipment_usage == ()
+    assert len(audio_visual.evidence) == 1
+    assert audio_visual.error_message
+
+    metadata_only = parse_video_analysis_response(
+        {
+            "analysis_status": "metadata_only",
+            "analysis_scope": "metadata",
+            "summary": "제목·설명만 확보",
+            "treatments": ["설명란 치료"],
+            "equipment_introduced": ["근거 없는 장비"],
+            "evidence": [
+                {"category": "treatments", "source_url": "https://youtube.com/watch?v=mock-3", "quote": "설명란에 기재"},
+            ],
+        },
+        "https://youtube.com/watch?v=mock-3",
+    )
+    assert metadata_only.analysis_status == ANALYSIS_METADATA_ONLY
+    assert metadata_only.analysis_scope == ANALYSIS_SCOPE_METADATA
+    assert metadata_only.treatments == ("설명란 치료",)
+    assert metadata_only.equipment_introduced == ()
+
+
+def test_markdown_marks_unverified_claims_as_unconfirmed_instead_of_facts():
+    hospital = Hospital("MOCK-001", "목업 병원")
+    unverified_page = PublicMaterial(
+        hospital_id="MOCK-001",
+        platform="홈페이지",
+        title="미검증 안내",
+        url="https://clinic.example.test/page",
+        treatments=("미검증 치료",),
+        equipment_introduced=("미검증 장비",),
+        equipment_usage=(EquipmentUsage("미검증 장비", "매일", "근거 없음"),),
+        care_methods=("미검증 진료",),
+        consultation_methods=("미검증 상담",),
+        reservation_methods=("미검증 예약",),
+        topics=("미검증 주제",),
+        evidence=(AnalysisEvidence("treatments", "javascript:alert(1)", "차단될 URL"),),
+    )
+    unverified_video = PublicMaterial(
+        hospital_id="MOCK-001",
+        platform="유튜브",
+        title="타임스탬프 누락 영상",
+        url="https://youtube.com/watch?v=no-ts",
+        analysis_status=ANALYSIS_COMPLETED,
+        analysis_scope=ANALYSIS_SCOPE_AUDIO_VISUAL,
+        treatments=("타임스탬프 없는 치료",),
+        evidence=(AnalysisEvidence("treatments", "https://youtube.com/watch?v=no-ts", "시간대 없음", None, None),),
+    )
+
+    markdown = render_hospital_markdown(
+        hospital,
+        [],
+        [],
+        [],
+        [],
+        MockProvider(),
+        public_materials=[unverified_page, unverified_video],
+    )
+
+    for forbidden in ("미검증 치료", "미검증 장비", "미검증 진료", "미검증 상담", "미검증 예약", "미검증 주제", "타임스탬프 없는 치료", "javascript:alert(1)"):
+        assert forbidden not in markdown
+    assert "- 주요 치료·시술: 미확인 (근거 없음)" in markdown
+    assert "- 공개 소개 장비: 미확인 (근거 없음)" in markdown
+    assert "- 실제 사용 빈도 관찰: 미확인 (근거 없음)" in markdown
+    assert "- 근거:" not in markdown
+
+
+def test_dashboard_renders_evidence_source_urls_and_collection_status_reasons(tmp_path):
+    repository = Repository(tmp_path / "app.db")
+    repository.initialize()
+    checked_at = datetime(2026, 12, 11, 0, 0, tzinfo=timezone.utc)
+    repository.upsert_hospital(Hospital("MOCK-001", "목업 병원"))
+    repository.save_public_material(
+        PublicMaterial(
+            hospital_id="MOCK-001",
+            platform="유튜브",
+            title="치료실 공개",
+            url="https://youtube.com/watch?v=mock-1",
+            published_at=date(2026, 11, 5),
+            checked_at=checked_at,
+            collection_status=COLLECTION_AVAILABLE,
+            analysis_status=ANALYSIS_COMPLETED,
+            analysis_scope=ANALYSIS_SCOPE_AUDIO_VISUAL,
+            summary="목업 영상 요약",
+            treatments=("검증된 치료",),
+            equipment_introduced=("근거 없는 장비",),
+            evidence=(
+                AnalysisEvidence("treatments", "https://youtube.com/watch?v=mock-1", "치료 설명", 18.0, 31.0),
+                AnalysisEvidence("equipment_introduced", "javascript:alert(1)", "차단 URL", 40.0, 50.0),
+            ),
+        )
+    )
+    repository.save_public_collection_status(
+        "MOCK-001",
+        "인스타그램",
+        COLLECTION_ACCESS_RESTRICTED,
+        "로그인 필요",
+        checked_at,
+    )
+    repository.save_public_collection_status(
+        "MOCK-001",
+        "유튜브",
+        COLLECTION_AVAILABLE,
+        "",
+        checked_at,
+    )
+
+    dashboard_path = render_dashboard(repository, tmp_path / "dashboard" / "index.html")
+    html = dashboard_path.read_text(encoding="utf-8")
+    data_js = (dashboard_path.parent / "data.js").read_text(encoding="utf-8")
+    payload = json.loads(data_js.split("=", 1)[1].strip().removesuffix(";"))
+    hospital_data = payload["hospitals"][0]
+
+    material_data = hospital_data["public_materials"][0]
+    assert material_data["treatments"] == ["검증된 치료"]
+    assert material_data["equipment_introduced"] == []
+    assert material_data["collection_status"] == COLLECTION_AVAILABLE
+    assert material_data["evidence"] == [
+        {
+            "category": "treatments",
+            "source_url": "https://youtube.com/watch?v=mock-1",
+            "quote": "치료 설명",
+            "start_seconds": 18.0,
+            "end_seconds": 31.0,
+        }
+    ]
+    assert any(
+        row["platform"] == "인스타그램" and row["status"] == COLLECTION_ACCESS_RESTRICTED and row["reason"] == "로그인 필요"
+        for row in hospital_data["public_collection_status"]
+    )
+    assert "근거 없는 장비" not in data_js
+    assert "javascript:alert(1)" not in data_js + html
+
+    # Renderer must display clickable evidence source URLs and collection status/reasons even for access-restricted platforms.
+    assert "h.public_collection_status" in html
+    assert "collectionStatusLabel" in html
+    assert "safeLink(item.source_url,item.source_url)" in html
+    assert "s.reason" in html
+    assert "m.collection_status" in html
+    assert "원본 URL:" in html
+
+    scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+    renderer_start = scripts[0].index("fmtSec=")
+    renderer_end = scripts[0].index("renderContents=")
+    renderer_js = scripts[0][renderer_start:renderer_end].rstrip(",")
+
+    _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    engine = QtQml.QJSEngine()
+    harness = (
+        "(function(){"
+        "function makeNode(tag,cls,text){return{tag:tag,className:cls||'',textContent:text===undefined?'':String(text),"
+        "href:'',target:'',rel:'',children:[],append:function(){for(var i=0;i<arguments.length;i++)this.children.push(arguments[i])}}}"
+        "var document={createElement:function(tag){return makeNode(tag)},createTextNode:function(txt){return{tag:'#text',textContent:String(txt),children:[]}}};"
+        "var el=function(tag,cls,text){return makeNode(tag,cls,text)};"
+        "var safeLink=function(label,url){var a=el('a','',label);if(url&&(url.indexOf('https://')===0||url.indexOf('http://')===0)){a.href=url;a.target='_blank';a.rel='noopener noreferrer'}return a};"
+        f"const {renderer_js};"
+        f"var hospital={json.dumps(hospital_data, ensure_ascii=False)};"
+        "var fullDom=renderPublicMaterials(hospital);"
+        "var restrictedOnlyDom=renderPublicMaterials({public_materials:[],public_collection_status:hospital.public_collection_status});"
+        "return JSON.stringify({fullDom:fullDom,restrictedOnlyDom:restrictedOnlyDom});"
+        "})()"
+    )
+    rendered = engine.evaluate(harness)
+    assert not rendered.isError(), rendered.toString()
+    dom_result = json.loads(rendered.toString())
+    full_dom_json = json.dumps(dom_result["fullDom"], ensure_ascii=False)
+    restricted_only_json = json.dumps(dom_result["restrictedOnlyDom"], ensure_ascii=False)
+    assert '"href": "https://youtube.com/watch?v=mock-1"' in full_dom_json
+    assert "00:18–00:31" in full_dom_json
+    assert "로그인 필요" in full_dom_json
+    assert "access_restricted" in full_dom_json
+    assert "접근 제한" in full_dom_json
+    assert "로그인 필요" in restricted_only_json
+    assert "access_restricted" in restricted_only_json
+    repository.close()
 
 
 def test_repository_round_trip_preserves_public_material_analysis_and_checked_date(tmp_path):

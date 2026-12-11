@@ -83,6 +83,35 @@ _PLATFORM_DOMAINS = {
     "카카오톡 채널": ("pf.kakao.com",),
 }
 
+_FIELD_EVIDENCE_CATEGORIES: dict[str, frozenset[str]] = {
+    "treatments": frozenset({
+        "treatment", "treatments", "procedure", "procedures", "치료", "시술", "치료·시술",
+    }),
+    "equipment_introduced": frozenset({
+        "equipment_introduced", "equipment", "device", "devices", "장비", "공개 소개 장비",
+    }),
+    "equipment_usage": frozenset({
+        "equipment_usage", "usage", "usage_frequency", "사용 빈도", "실제 사용 빈도",
+    }),
+    "care_methods": frozenset({
+        "care_method", "care_methods", "treatment_method", "treatment_methods",
+        "operation", "operations", "진료", "진료 방식", "운영",
+    }),
+    "consultation_methods": frozenset({
+        "consultation_method", "consultation_methods", "consultation",
+        "operation", "operations", "상담", "상담 방식", "운영",
+    }),
+    "reservation_methods": frozenset({
+        "reservation_method", "reservation_methods", "reservation", "booking", "booking_methods",
+        "operation", "operations", "예약", "예약 방식", "운영",
+    }),
+    "topics": frozenset({
+        "topic", "topics", "content_topic", "content_topics", "주제", "콘텐츠 주제",
+    }),
+}
+
+UNVERIFIED_CLAIMS_NOTICE = "유효한 근거(출처 URL·영상 시간대)가 없는 항목은 제외했습니다."
+
 
 def _extract_json_object(response: str | dict[str, Any]) -> dict[str, Any]:
     if isinstance(response, dict):
@@ -221,25 +250,127 @@ def _parse_equipment_usage(value: Any) -> tuple[EquipmentUsage, ...]:
     return tuple(result)
 
 
-def _parse_evidence(value: Any, material_url: str) -> tuple[AnalysisEvidence, ...]:
+def requires_timestamp_evidence(is_video: bool, analysis_scope: str) -> bool:
+    return is_video and analysis_scope in {ANALYSIS_SCOPE_AUDIO_VISUAL, ANALYSIS_SCOPE_TRANSCRIPT}
+
+
+def is_valid_evidence(evidence: AnalysisEvidence, *, require_timestamp: bool = False) -> bool:
+    if _safe_url(evidence.source_url) is None:
+        return False
+    start = evidence.start_seconds
+    end = evidence.end_seconds
+    if start is not None and (not math.isfinite(start) or start < 0):
+        return False
+    if end is not None and (not math.isfinite(end) or end < 0):
+        return False
+    if end is not None and start is None:
+        return False
+    if start is not None and end is not None and end < start:
+        return False
+    if require_timestamp and start is None:
+        return False
+    return True
+
+
+def valid_evidence_entries(
+    evidence: tuple[AnalysisEvidence, ...] | list[AnalysisEvidence],
+    *,
+    require_timestamp: bool = False,
+) -> tuple[AnalysisEvidence, ...]:
+    return tuple(item for item in evidence if is_valid_evidence(item, require_timestamp=require_timestamp))
+
+
+def _evidence_matches_field(evidence: AnalysisEvidence, field_name: str) -> bool:
+    allowed = _FIELD_EVIDENCE_CATEGORIES.get(field_name)
+    if not allowed:
+        return False
+    category = _text(evidence.category).casefold()
+    return category in allowed or category.replace(" ", "_") in allowed
+
+
+def has_verified_evidence(
+    evidence: tuple[AnalysisEvidence, ...] | list[AnalysisEvidence],
+    field_name: str,
+    *,
+    require_timestamp: bool = False,
+) -> bool:
+    return any(
+        is_valid_evidence(item, require_timestamp=require_timestamp)
+        and _evidence_matches_field(item, field_name)
+        for item in evidence
+    )
+
+
+def _filter_verified_claims(
+    *,
+    treatments: tuple[str, ...],
+    equipment_introduced: tuple[str, ...],
+    equipment_usage: tuple[EquipmentUsage, ...],
+    care_methods: tuple[str, ...],
+    consultation_methods: tuple[str, ...],
+    reservation_methods: tuple[str, ...],
+    topics: tuple[str, ...],
+    evidence: tuple[AnalysisEvidence, ...],
+    require_timestamp: bool,
+) -> tuple[
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[EquipmentUsage, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    bool,
+]:
+    dropped = False
+
+    def keep(field_name: str, values: tuple[Any, ...]) -> tuple[Any, ...]:
+        nonlocal dropped
+        if not values:
+            return ()
+        if has_verified_evidence(evidence, field_name, require_timestamp=require_timestamp):
+            return values
+        dropped = True
+        return ()
+
+    return (
+        keep("treatments", treatments),
+        keep("equipment_introduced", equipment_introduced),
+        keep("equipment_usage", equipment_usage),
+        keep("care_methods", care_methods),
+        keep("consultation_methods", consultation_methods),
+        keep("reservation_methods", reservation_methods),
+        keep("topics", topics),
+        dropped,
+    )
+
+
+def _parse_evidence(value: Any, *, require_timestamp: bool = False) -> tuple[AnalysisEvidence, ...]:
     if isinstance(value, dict):
         value = [value]
     if not isinstance(value, (list, tuple)):
         return ()
     result: list[AnalysisEvidence] = []
     for item in value:
-        if isinstance(item, str):
-            item = {"category": "general", "quote": item}
         if not isinstance(item, dict):
             continue
-        source_url = _safe_url(item.get("source_url") or item.get("url")) or material_url
+        source_url = _safe_url(item.get("source_url") or item.get("url"))
+        if source_url is None:
+            continue
         category = _text(item.get("category") or item.get("field") or item.get("type")) or "general"
         quote = _text(item.get("quote") or item.get("evidence"))
-        start = _parse_seconds(item.get("start_seconds", item.get("start", item.get("timestamp_start"))))
-        end = _parse_seconds(item.get("end_seconds", item.get("end", item.get("timestamp_end"))))
-        if end is not None and start is not None and end < start:
+        raw_start = item.get("start_seconds", item.get("start", item.get("timestamp_start")))
+        raw_end = item.get("end_seconds", item.get("end", item.get("timestamp_end")))
+        start = _parse_seconds(raw_start)
+        end = _parse_seconds(raw_end)
+        if raw_start not in (None, "") and start is None:
             continue
-        result.append(AnalysisEvidence(category, source_url, quote, start, end))
+        if raw_end not in (None, "") and end is None:
+            continue
+        entry = AnalysisEvidence(category, source_url, quote, start, end)
+        if not is_valid_evidence(entry, require_timestamp=require_timestamp):
+            continue
+        result.append(entry)
     return tuple(result)
 
 
@@ -282,7 +413,7 @@ def _scope(value: Any) -> str:
     return aliases.get(value, value or ANALYSIS_SCOPE_METADATA)
 
 
-def _analysis_from_mapping(data: dict[str, Any], material_url: str) -> VideoAnalysis:
+def _analysis_from_mapping(data: dict[str, Any], material_url: str, *, is_video: bool = True) -> VideoAnalysis:
     status = _status(data.get("analysis_status", data.get("status")))
     scope = _scope(data.get("analysis_scope", data.get("scope")))
     if status == ANALYSIS_ACCESS_RESTRICTED:
@@ -291,11 +422,18 @@ def _analysis_from_mapping(data: dict[str, Any], material_url: str) -> VideoAnal
         scope = ANALYSIS_SCOPE_METADATA
     elif status == ANALYSIS_PARTIAL and scope == ANALYSIS_SCOPE_METADATA:
         scope = ANALYSIS_SCOPE_PARTIAL
-    return VideoAnalysis(
-        material_url=material_url,
-        analysis_status=status,
-        analysis_scope=scope,
-        summary=_text(data.get("summary")),
+    require_timestamp = requires_timestamp_evidence(is_video, scope)
+    evidence = _parse_evidence(data.get("evidence", data.get("evidence_spans")), require_timestamp=require_timestamp)
+    (
+        treatments,
+        equipment_introduced,
+        equipment_usage,
+        care_methods,
+        consultation_methods,
+        reservation_methods,
+        topics,
+        dropped_unverified,
+    ) = _filter_verified_claims(
         treatments=_text_list(data.get("treatments", data.get("procedures"))),
         equipment_introduced=_text_list(data.get("equipment_introduced", data.get("equipment"))),
         equipment_usage=_parse_equipment_usage(data.get("equipment_usage")),
@@ -303,8 +441,26 @@ def _analysis_from_mapping(data: dict[str, Any], material_url: str) -> VideoAnal
         consultation_methods=_text_list(data.get("consultation_methods")),
         reservation_methods=_text_list(data.get("reservation_methods", data.get("booking_methods"))),
         topics=_text_list(data.get("topics")),
-        evidence=_parse_evidence(data.get("evidence", data.get("evidence_spans")), material_url),
-        error_message=_text(data.get("error_message", data.get("error"))),
+        evidence=evidence,
+        require_timestamp=require_timestamp,
+    )
+    error_message = _text(data.get("error_message", data.get("error")))
+    if dropped_unverified and not error_message:
+        error_message = UNVERIFIED_CLAIMS_NOTICE
+    return VideoAnalysis(
+        material_url=material_url,
+        analysis_status=status,
+        analysis_scope=scope,
+        summary=_text(data.get("summary")),
+        treatments=treatments,
+        equipment_introduced=equipment_introduced,
+        equipment_usage=equipment_usage,
+        care_methods=care_methods,
+        consultation_methods=consultation_methods,
+        reservation_methods=reservation_methods,
+        topics=topics,
+        evidence=evidence,
+        error_message=error_message,
     )
 
 
@@ -358,7 +514,7 @@ def _material_from_row(
     analysis_data = row.get("video_analysis", row.get("analysis"))
     analysis = None
     if isinstance(analysis_data, dict):
-        analysis = _analysis_from_mapping(analysis_data, url)
+        analysis = _analysis_from_mapping(analysis_data, url, is_video=is_video)
     elif isinstance(analysis_data, str) and analysis_data.strip():
         analysis = parse_video_analysis_response(analysis_data, url)
 
@@ -383,16 +539,32 @@ def _material_from_row(
         explicit_scope = _scope(row.get("analysis_scope")) if row.get("analysis_scope") is not None else ""
         analysis_status = explicit_status or (ANALYSIS_NOT_REQUESTED if is_video else ANALYSIS_NOT_APPLICABLE)
         analysis_scope = explicit_scope or ANALYSIS_SCOPE_METADATA
+        require_timestamp = requires_timestamp_evidence(is_video, analysis_scope)
         summary = _text(row.get("summary"))
-        treatments = _text_list(row.get("treatments", row.get("procedures")))
-        equipment_introduced = _text_list(row.get("equipment_introduced", row.get("equipment")))
-        equipment_usage = _parse_equipment_usage(row.get("equipment_usage"))
-        care_methods = _text_list(row.get("care_methods", row.get("treatment_methods")))
-        consultation_methods = _text_list(row.get("consultation_methods"))
-        reservation_methods = _text_list(row.get("reservation_methods", row.get("booking_methods")))
-        topics = _text_list(row.get("topics"))
-        evidence = _parse_evidence(row.get("evidence", row.get("evidence_spans")), url)
+        evidence = _parse_evidence(row.get("evidence", row.get("evidence_spans")), require_timestamp=require_timestamp)
+        (
+            treatments,
+            equipment_introduced,
+            equipment_usage,
+            care_methods,
+            consultation_methods,
+            reservation_methods,
+            topics,
+            dropped_unverified,
+        ) = _filter_verified_claims(
+            treatments=_text_list(row.get("treatments", row.get("procedures"))),
+            equipment_introduced=_text_list(row.get("equipment_introduced", row.get("equipment"))),
+            equipment_usage=_parse_equipment_usage(row.get("equipment_usage")),
+            care_methods=_text_list(row.get("care_methods", row.get("treatment_methods"))),
+            consultation_methods=_text_list(row.get("consultation_methods")),
+            reservation_methods=_text_list(row.get("reservation_methods", row.get("booking_methods"))),
+            topics=_text_list(row.get("topics")),
+            evidence=evidence,
+            require_timestamp=require_timestamp,
+        )
         analysis_error = _text(row.get("analysis_error"))
+        if dropped_unverified and not analysis_error:
+            analysis_error = UNVERIFIED_CLAIMS_NOTICE
     else:
         analysis_status = analysis.analysis_status
         analysis_scope = analysis.analysis_scope

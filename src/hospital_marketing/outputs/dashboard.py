@@ -8,7 +8,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..domain import ContentScript, Hospital
+from ..domain import ContentScript, Hospital, PublicMaterial
+from ..public_content import has_verified_evidence, requires_timestamp_evidence, valid_evidence_entries
 from ..repository import Repository
 from ..report import ImportReport
 from ..settings import DEFAULT_PRODUCTS
@@ -24,6 +25,54 @@ def _safe_url(value: str) -> str | None:
 
 def _temporal(value) -> str:
     return value.isoformat() if value is not None else ""
+
+
+def _public_material_record(item: PublicMaterial) -> dict:
+    require_timestamp = requires_timestamp_evidence(item.is_video, item.analysis_scope)
+    verified_evidence = valid_evidence_entries(item.evidence, require_timestamp=require_timestamp)
+
+    def verified_list(field_name: str, values) -> list:
+        if not values:
+            return []
+        if not has_verified_evidence(verified_evidence, field_name, require_timestamp=require_timestamp):
+            return []
+        return list(values)
+
+    return {
+        "platform": item.platform,
+        "title": item.title,
+        "url": _safe_url(item.url),
+        "description": item.description,
+        "published_at": _temporal(item.published_at),
+        "checked_at": _temporal(item.checked_at),
+        "channel_url": _safe_url(item.channel_url or ""),
+        "collection_status": item.collection_status,
+        "analysis_status": item.analysis_status,
+        "analysis_scope": item.analysis_scope,
+        "summary": item.summary,
+        "treatments": verified_list("treatments", item.treatments),
+        "equipment_introduced": verified_list("equipment_introduced", item.equipment_introduced),
+        "equipment_usage": [
+            {"equipment_name": usage.equipment_name, "usage_frequency": usage.usage_frequency, "evidence": usage.evidence}
+            for usage in verified_list("equipment_usage", item.equipment_usage)
+        ],
+        "care_methods": verified_list("care_methods", item.care_methods),
+        "consultation_methods": verified_list("consultation_methods", item.consultation_methods),
+        "reservation_methods": verified_list("reservation_methods", item.reservation_methods),
+        "topics": verified_list("topics", item.topics),
+        "evidence": [
+            {
+                "category": evidence.category,
+                "source_url": _safe_url(evidence.source_url),
+                "quote": evidence.quote,
+                "start_seconds": evidence.start_seconds,
+                "end_seconds": evidence.end_seconds,
+            }
+            for evidence in verified_evidence
+            if _safe_url(evidence.source_url)
+        ],
+        "analysis_error": item.analysis_error,
+    }
 
 
 def _record(repository: Repository, hospital: Hospital, scripts: dict[str, ContentScript]) -> dict:
@@ -69,40 +118,7 @@ def _record(repository: Repository, hospital: Hospital, scripts: dict[str, Conte
             for item in contents if item.relevance_status == "relevant" and _safe_url(item.url)
         ],
         "public_materials": [
-            {
-                "platform": item.platform,
-                "title": item.title,
-                "url": _safe_url(item.url),
-                "description": item.description,
-                "published_at": _temporal(item.published_at),
-                "checked_at": _temporal(item.checked_at),
-                "channel_url": _safe_url(item.channel_url or ""),
-                "collection_status": item.collection_status,
-                "analysis_status": item.analysis_status,
-                "analysis_scope": item.analysis_scope,
-                "summary": item.summary,
-                "treatments": list(item.treatments),
-                "equipment_introduced": list(item.equipment_introduced),
-                "equipment_usage": [
-                    {"equipment_name": usage.equipment_name, "usage_frequency": usage.usage_frequency, "evidence": usage.evidence}
-                    for usage in item.equipment_usage
-                ],
-                "care_methods": list(item.care_methods),
-                "consultation_methods": list(item.consultation_methods),
-                "reservation_methods": list(item.reservation_methods),
-                "topics": list(item.topics),
-                "evidence": [
-                    {
-                        "category": evidence.category,
-                        "source_url": _safe_url(evidence.source_url),
-                        "quote": evidence.quote,
-                        "start_seconds": evidence.start_seconds,
-                        "end_seconds": evidence.end_seconds,
-                    }
-                    for evidence in item.evidence
-                ],
-                "analysis_error": item.analysis_error,
-            }
+            _public_material_record(item)
             for item in public_materials if _safe_url(item.url)
         ],
         "public_collection_status": [
@@ -148,7 +164,7 @@ const openHospital=(h,source)=>transitionTo(()=>{setViewNow('hospitals');showDet
         '<button class="tab" data-tab="materials">제작 자료</button>',
         '<button class="tab" data-tab="materials">제작 자료</button><button class="tab" data-tab="public">공개 자료 분석</button>',
     )
-    public_material_renderer = '''renderPublicMaterials=h=>{const wrap=el('div'),items=h.public_materials||[];if(!items.length)return el('div','empty','수집된 공개 채널 자료가 없습니다.');const table=el('table'),head=el('tr');for(const x of ['자료','플랫폼','게시일','확인일','분석 범위·상태'])head.append(el('th','',x));table.append(head);for(const m of items){const row=el('tr'),title=el('td');title.append(safeLink(m.title,m.url));row.append(title,el('td','',m.platform),el('td','',m.published_at||'날짜 미입력'),el('td','',m.checked_at||'확인일 미입력'),el('td','',`${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));table.append(row)}wrap.append(table);for(const m of items){const card=el('article','channel');card.append(el('b','',m.title),el('div','sub',m.summary||m.description||'자료 요약 없음'));const values=[['주요 치료·시술',m.treatments],['공개 소개 장비',m.equipment_introduced],['진료 방식',m.care_methods],['상담 방식',m.consultation_methods],['예약 방식',m.reservation_methods],['콘텐츠 주제',m.topics]];for(const [label,valuesForLabel] of values)if(valuesForLabel?.length)card.append(el('div','sub',`${label}: ${valuesForLabel.join(', ')}`));if(m.equipment_usage?.length)card.append(el('div','sub',`실제 사용 빈도: ${m.equipment_usage.map(item=>`${item.equipment_name} · ${item.usage_frequency}`).join(', ')}`));if(m.evidence?.length)card.append(el('div','sub',`근거: ${m.evidence.map(item=>`${item.category}${item.start_seconds!=null?` · ${item.start_seconds}–${item.end_seconds??item.start_seconds}초`:''}`).join(', ')}`));if(m.analysis_error)card.append(el('div','sub',`분석 안내: ${m.analysis_error}`));wrap.append(card)}return wrap},'''
+    public_material_renderer = '''fmtSec=v=>{const t=Math.max(0,Math.floor(v)),hh=Math.floor(t/3600),mm=Math.floor((t%3600)/60),ss=t%60,p=n=>String(n).padStart(2,'0');return hh?`${p(hh)}:${p(mm)}:${p(ss)}`:`${p(mm)}:${p(ss)}`},collectionStatusLabel=s=>({available:'수집 가능',access_restricted:'접근 제한',failed:'수집 실패'}[s]||s||'상태 미확인'),renderPublicMaterials=h=>{const wrap=el('div'),items=h.public_materials||[],statuses=h.public_collection_status||[];if(!items.length&&!statuses.length)return el('div','empty','수집된 공개 채널 자료가 없습니다.');if(statuses.length){wrap.append(el('h3','','수집 상태'));const statusGrid=el('div','two');for(const s of statuses){const sc=el('div','channel');sc.append(el('b','',s.platform),el('span',`tag ${s.status==='available'?'green':'orange'}`,collectionStatusLabel(s.status)));if(s.reason)sc.append(el('div','sub',`사유: ${s.reason}`));sc.append(el('div','sub',`수집 상태: ${s.status||'미확인'}${s.checked_at?` · 확인일: ${s.checked_at}`:''}`));statusGrid.append(sc)}wrap.append(statusGrid)}if(!items.length){wrap.append(el('div','empty','수집된 공개 채널 자료가 없습니다.'));return wrap}const table=el('table'),head=el('tr');for(const x of ['자료','플랫폼','게시일','확인일','수집 상태','분석 범위·상태'])head.append(el('th','',x));table.append(head);for(const m of items){const row=el('tr'),title=el('td');title.append(safeLink(m.title,m.url));row.append(title,el('td','',m.platform),el('td','',m.published_at||'날짜 미입력'),el('td','',m.checked_at||'확인일 미입력'),el('td','',collectionStatusLabel(m.collection_status)),el('td','',`${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));table.append(row)}wrap.append(table);for(const m of items){const card=el('article','channel'),titleLine=el('div');titleLine.append(safeLink(m.title,m.url));card.append(titleLine,el('div','sub',`${m.platform} · 게시일 ${m.published_at||'날짜 미입력'} · 확인일 ${m.checked_at||'확인일 미입력'} · 수집 상태 ${collectionStatusLabel(m.collection_status)} (${m.collection_status||'available'}) · 분석 ${m.analysis_scope||'metadata'} · ${m.analysis_status||'분석 대기'}`));const urlLine=el('div','sub','원본 URL: ');urlLine.append(safeLink(m.url,m.url));card.append(urlLine,el('div','sub',m.summary||m.description||'자료 요약 없음'));const values=[['주요 치료·시술',m.treatments],['공개 소개 장비',m.equipment_introduced],['진료 방식',m.care_methods],['상담 방식',m.consultation_methods],['예약 방식',m.reservation_methods],['콘텐츠 주제',m.topics]];for(const [label,valuesForLabel] of values)if(valuesForLabel?.length)card.append(el('div','sub',`${label}: ${valuesForLabel.join(', ')}`));if(m.equipment_usage?.length)card.append(el('div','sub',`실제 사용 빈도: ${m.equipment_usage.map(item=>`${item.equipment_name} · ${item.usage_frequency}${item.evidence?` (${item.evidence})`:''}`).join(', ')}`));const validEv=(m.evidence||[]).filter(item=>item.source_url);if(validEv.length){const evBox=el('div','sub');evBox.append(el('b','','근거 출처'));for(const item of validEv){const line=el('div','sub'),ts=item.start_seconds!=null?` · ${fmtSec(item.start_seconds)}${item.end_seconds!=null?`–${fmtSec(item.end_seconds)}`:''}`:'';line.append(document.createTextNode(`${item.category}${ts} · `),safeLink(item.source_url,item.source_url));if(item.quote)line.append(document.createTextNode(` · ${item.quote}`));evBox.append(line)}card.append(evBox)}if(m.analysis_error)card.append(el('div','sub',`분석 안내: ${m.analysis_error}`));wrap.append(card)}return wrap},'''
     template = template.replace("renderContents=h=>{", public_material_renderer + "renderContents=h=>{")
     template = template.replace(
         "else if(tab==='collected')p.append(renderContents(h));else if(tab==='analysis')",
