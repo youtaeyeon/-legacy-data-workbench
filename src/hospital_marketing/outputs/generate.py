@@ -9,7 +9,6 @@ from ..ai.base import AIProvider
 from ..ai.mock import MockProvider
 from ..repository import Repository
 from ..report import ImportReport
-from ..settings import DEFAULT_PRODUCTS
 from .dashboard import render_dashboard
 from .excel import export_marketing_excel
 from .scripts import generate_scripts
@@ -28,12 +27,14 @@ def generate_outputs(
     target_dir: Path,
     provider: AIProvider | None = None,
     *,
-    registered_products: Sequence[str] = DEFAULT_PRODUCTS,
+    registered_products: Sequence[str] | None = None,
     import_report: ImportReport | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
     reuse_summaries: bool = False,
     should_persist_summaries: Callable[[], bool] | None = None,
 ) -> OutputManifest:
+    # Kept as an ignored compatibility argument for callers from older releases.
+    del registered_products
     target_dir = Path(target_dir)
     wiki_dir = target_dir / "wiki"
     wiki_dir.mkdir(parents=True, exist_ok=True)
@@ -76,7 +77,6 @@ def generate_outputs(
     dashboard = render_dashboard(
         repository,
         target_dir / "dashboard" / "index.html",
-        registered_products=registered_products,
         import_report=import_report,
     )
     excel = export_marketing_excel(repository, target_dir / "exports" / "marketing.xlsx")

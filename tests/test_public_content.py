@@ -459,6 +459,7 @@ def test_dashboard_renders_evidence_source_urls_and_collection_status_reasons(tm
     # Renderer must display clickable evidence source URLs and collection status/reasons even for access-restricted platforms.
     assert "h.public_collection_status" in html
     assert "collectionStatusLabel" in html
+    assert "timestampUrl(item.source_url,item.start_seconds)" in html
     assert "safeLink(item.source_url,item.source_url)" in html
     assert "s.reason" in html
     assert "m.collection_status" in html
@@ -487,6 +488,7 @@ def test_dashboard_renders_evidence_source_urls_and_collection_status_reasons(tm
     )
     rendered = engine.evaluate(harness)
     assert not rendered.isError(), rendered.toString()
+    assert "t=18s" in rendered.toString()
     dom_result = json.loads(rendered.toString())
     full_dom_json = json.dumps(dom_result["fullDom"], ensure_ascii=False)
     restricted_only_json = json.dumps(dom_result["restrictedOnlyDom"], ensure_ascii=False)

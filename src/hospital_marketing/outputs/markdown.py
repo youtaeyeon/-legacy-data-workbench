@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from html import escape
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..ai.base import AIProvider
 from ..ai.mock import MockProvider
@@ -41,6 +41,21 @@ def _seconds(value: float | None) -> str:
     hours, remainder = divmod(total, 3600)
     minutes, seconds = divmod(remainder, 60)
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+
+def _content_status(value: str | None) -> str:
+    return "검토 필요" if value == "needs_review" else "수집됨"
+
+
+def _timestamp_url(value: str, start_seconds: float | None) -> str | None:
+    url = _safe_url(value)
+    if url is None or start_seconds is None:
+        return url
+    parsed = urlsplit(url)
+    query = parse_qsl(parsed.query, keep_blank_values=True)
+    query = [(key, item) for key, item in query if key != "t"]
+    query.append(("t", f"{max(0, int(start_seconds))}s"))
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
 
 
 def _public_material_lines(material: PublicMaterial) -> list[str]:
@@ -124,9 +139,11 @@ def _public_material_lines(material: PublicMaterial) -> list[str]:
             source = f"[{_text(evidence.category)}]({evidence_url})"
             timestamp = ""
             if evidence.start_seconds is not None:
-                timestamp = f" · {_seconds(evidence.start_seconds)}"
+                timestamp_url = _timestamp_url(evidence_url, evidence.start_seconds)
+                timestamp_label = _seconds(evidence.start_seconds)
                 if evidence.end_seconds is not None:
-                    timestamp += f"–{_seconds(evidence.end_seconds)}"
+                    timestamp_label += f"–{_seconds(evidence.end_seconds)}"
+                timestamp = f" · [{timestamp_label}]({timestamp_url})"
             quote = f" · {_text(evidence.quote)}" if evidence.quote else ""
             lines.append(f"  - {source}{timestamp}{quote}")
     return lines
@@ -148,7 +165,7 @@ def render_hospital_markdown(
 ) -> str:
     provider = provider or MockProvider()
     summary = hospital_summary if hospital_summary is not None else provider.summarize_hospital(hospital)
-    relevant = [item for item in contents if item.relevance_status == "relevant"]
+    content_items = list(contents)
     lines = [
         f"# {_text(hospital.hospital_name)}",
         "",
@@ -187,15 +204,20 @@ def render_hospital_markdown(
         lines.extend(["", "### 확인 필요", ""])
         lines.extend(f"- {_text(item['platform'])} · {_text(item['channel_name'])} · 신뢰도 {item['confidence']:.1f}"
                      for item in candidates if _safe_url(item['url']))
-    lines.extend(["", "## 제품 관련 콘텐츠", ""])
-    if relevant:
-        for item in relevant:
+    lines.extend(["", "## 온라인 콘텐츠", ""])
+    if content_items:
+        for item in content_items:
             url = _safe_url(item.url)
             label = _text(item.title)
             linked_title = f"[{label}]({url})" if url else label
-            lines.append(f"- {linked_title} · {_text(item.matched_product)} · {_text(item.evidence)}")
+            status = _content_status(item.relevance_status)
+            evidence = f" · {_text(item.evidence)}" if item.evidence else ""
+            lines.append(
+                f"- {linked_title} · {_text(item.platform)} · 게시일 {_text(item.published_at)} · "
+                f"수집 상태 {status}{evidence}"
+            )
     else:
-        lines.append("확인된 제품 관련 콘텐츠가 없습니다.")
+        lines.append("수집된 온라인 콘텐츠가 없습니다.")
     lines.extend(["", "## 공개 채널 자료 분석", ""])
     public_items = public_materials or []
     if public_items:

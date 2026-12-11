@@ -97,11 +97,6 @@ class ImportWorkflow:
         source_dir = Path(source_dir)
         target_dir = Path(target_dir)
         settings = self.settings_store.load()
-        products = tuple(sorted(
-            (keyword.term for keyword in settings.product_keywords if keyword.enabled),
-            key=len,
-            reverse=True,
-        ))
         last_percent = 0
 
         def report_progress(stage: str, current: int, total: int, message: str) -> None:
@@ -130,7 +125,6 @@ class ImportWorkflow:
                 refresh_dashboard(
                     repository,
                     target_dir,
-                    registered_products=products,
                     import_report=report,
                 )
             except OSError:
@@ -303,33 +297,19 @@ class ImportWorkflow:
                 refresh_current_dashboard()
 
             classified_count = 0
-            needs_review_count = 0
-            hospitals = repository.list_hospitals()
-            for hospital_index, hospital in enumerate(hospitals, 1):
-                if cancel_event is not None and cancel_event.is_set():
-                    cancelled_stage = cancelled_stage or "classification"
-                    break
-                contents_to_classify = []
-                for content in repository.list_contents(hospital.hospital_id):
-                    if content.relevance_status != "pending":
-                        if content.relevance_status == "needs_review":
-                            needs_review_count += 1
-                        continue
-                    contents_to_classify.append(content)
-                if contents_to_classify:
-                    report_progress("classification", hospital_index, len(hospitals), f"AI 콘텐츠 분류 · 병원 {hospital_index}/{len(hospitals)} · {hospital.hospital_name}")
-                    if cancel_event is not None and cancel_event.is_set():
-                        cancelled_stage = cancelled_stage or "classification"
-                        break
-                    batch_method = getattr(provider, "classify_contents", None)
-                    results = (batch_method(contents_to_classify, products) if provider_id == "local-cli" and not mock_mode and batch_method
-                               else [provider.classify_content(content, products) for content in contents_to_classify])
-                    for content, result in zip(contents_to_classify, results):
-                        repository.add_content(replace(content, relevance_status=result.relevance_status,
-                                                       matched_product=result.matched_product, evidence=result.evidence))
-                        classified_count += 1
-                        if result.relevance_status == "needs_review":
-                            needs_review_count += 1
+            needs_review_count = sum(
+                1
+                for hospital in repository.list_hospitals()
+                for content in repository.list_contents(hospital.hospital_id)
+                if content.relevance_status == "needs_review"
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled_stage = cancelled_stage or "classification"
+            else:
+                # Public hospital research keeps every imported content item. Product
+                # keyword registration and AI classification are intentionally no longer
+                # part of the default workflow.
+                report_progress("classification", 1, 1, "콘텐츠 현황을 제품명 없이 보존합니다.")
             refresh_current_dashboard()
 
             for script in repository.list_scripts():
@@ -363,7 +343,6 @@ class ImportWorkflow:
                 repository,
                 target_dir,
                 CancellationAwareProvider(),
-                registered_products=products,
                 import_report=report,
                 on_progress=lambda current, total, name: report_progress("outputs", current, total, f"위키·대시보드·엑셀 생성 · {current}/{total} · {name}"),
                 should_persist_summaries=lambda: cancel_event is None or not cancel_event.is_set(),
