@@ -86,6 +86,33 @@ def test_existing_ai_settings_are_preserved(tmp_path):
     )
 
 
+def test_legacy_mock_settings_move_to_claude_cli(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        '{"provider_id":"mock","model_id":"","mock_mode":true,"target_dir":"C:/out"}',
+        encoding="utf-8",
+    )
+
+    settings = SettingsStore(path).load()
+
+    assert (settings.provider_id, settings.model_id, settings.mock_mode) == (
+        "local-cli",
+        "claude",
+        False,
+    )
+    assert str(settings.target_dir).replace("\\", "/") == "C:/out"
+
+
+def test_mock_mode_flag_is_ignored_for_real_providers(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        '{"provider_id":"local-cli","model_id":"claude","mock_mode":true}',
+        encoding="utf-8",
+    )
+
+    assert SettingsStore(path).load().mock_mode is False
+
+
 def test_legacy_settings_without_product_keywords_use_default_products(tmp_path):
     from hospital_marketing.settings import DEFAULT_PRODUCTS
 

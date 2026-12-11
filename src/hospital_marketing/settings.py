@@ -9,6 +9,8 @@ from .documents import SUPPORTED_EXTENSIONS
 
 
 DEFAULT_PRODUCTS = ("울트라클리어", "리뉴비온", "피아모")
+DEFAULT_PROVIDER_ID = "local-cli"
+DEFAULT_MODEL_ID = "claude"
 
 
 @dataclass(frozen=True)
@@ -21,8 +23,8 @@ class ProductKeyword:
 class AppSettings:
     source_dir: Path | None = None
     target_dir: Path | None = None
-    provider_id: str = "local-cli"
-    model_id: str = "claude"
+    provider_id: str = DEFAULT_PROVIDER_ID
+    model_id: str = DEFAULT_MODEL_ID
     mock_mode: bool = False
     auto_collect_hospital_channels: bool = True
     enabled_extensions: tuple[str, ...] = SUPPORTED_EXTENSIONS
@@ -98,12 +100,20 @@ class SettingsStore:
                         "succeeded": check_succeeded,
                         "checked_at": checked_at,
                     }
+            provider_id = str(data.get("provider_id") or DEFAULT_PROVIDER_ID).strip()
+            model_id = str(data.get("model_id") or "").strip()
+            if provider_id == "mock":
+                # 목업 모드는 사용자 앱에서 제거했습니다. 이전 설정은 기본 연결로 옮깁니다.
+                provider_id = DEFAULT_PROVIDER_ID
+                model_id = ""
+            if provider_id == DEFAULT_PROVIDER_ID and not model_id:
+                model_id = DEFAULT_MODEL_ID
             return AppSettings(
                 source_dir=Path(data["source_dir"]) if data.get("source_dir") else None,
                 target_dir=Path(data["target_dir"]) if data.get("target_dir") else None,
-                provider_id=str(data.get("provider_id") or "mock"),
-                model_id=str(data.get("model_id") or ""),
-                mock_mode=bool(data.get("mock_mode", True)),
+                provider_id=provider_id,
+                model_id=model_id,
+                mock_mode=False,
                 auto_collect_hospital_channels=bool(data.get("auto_collect_hospital_channels", True)),
                 enabled_extensions=tuple(extensions),
                 product_keywords=product_keywords,

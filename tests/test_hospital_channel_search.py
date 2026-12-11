@@ -405,7 +405,9 @@ def test_main_window_always_opens_discovery_popup_even_with_empty_hospital_info(
 
     window.hospital_discovery_button.click()
 
-    assert isinstance(opened[0][0], MockProvider)
+    from hospital_marketing.ai.adapters.local_cli_provider import LocalCLIProvider
+
+    assert isinstance(opened[0][0], LocalCLIProvider)
     assert opened[0][1:5] == ("", "", "", target)
     assert opened[1:] == ["executed"]
     assert "후보 2개" in window.status_label.text()

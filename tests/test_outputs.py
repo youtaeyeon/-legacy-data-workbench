@@ -266,13 +266,13 @@ def test_dashboard_reference2_is_preserved_under_docs_design():
     assert "스크립트 복사" in html
 
 
-def test_dashboard_keeps_mock_label_and_formats_visible_dates(tmp_path):
+def test_dashboard_does_not_show_mock_label_and_formats_visible_dates(tmp_path):
     repository = _repository(tmp_path)
 
     manifest = generate_outputs(repository, tmp_path / "target", MockProvider())
 
     html = manifest.dashboard.read_text(encoding="utf-8")
-    assert "MOCK DATA · MARKETING WIKI" in html
+    assert "MOCK DATA" not in html
     assert "contract_date" in (manifest.dashboard.parent / "data.js").read_text(encoding="utf-8")
     assert "published_at" in html
     repository.close()

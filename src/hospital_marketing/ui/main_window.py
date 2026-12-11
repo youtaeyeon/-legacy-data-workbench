@@ -165,7 +165,7 @@ class MainWindow(QtWidgets.QMainWindow):
         title_row.addWidget(self.ai_status_badge, 0, QtCore.Qt.AlignmentFlag.AlignRight)
         layout.addLayout(title_row)
         self._refresh_ai_status()
-        subtitle = QtWidgets.QLabel("선택한 원본 파일을 읽어 병원별 마케팅 대시보드와 위키·엑셀 자료를 생성합니다. 목업 데이터로 먼저 확인하세요.")
+        subtitle = QtWidgets.QLabel("선택한 원본 파일을 읽어 병원별 마케팅 대시보드와 위키·엑셀 자료를 생성합니다.")
         subtitle.setObjectName("appSubtitle")
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
@@ -308,10 +308,7 @@ class MainWindow(QtWidgets.QMainWindow):
     @staticmethod
     def _hospital_discovery_provider(settings: AppSettings):
         from ..ai.adapters.local_cli_provider import LocalCLIProvider
-        from ..ai.mock import MockProvider
 
-        if settings.mock_mode or settings.provider_id == "mock":
-            return MockProvider()
         if settings.provider_id == "local-cli" and settings.model_id.strip().casefold() == "claude":
             return LocalCLIProvider("claude")
         return None
@@ -416,9 +413,6 @@ class MainWindow(QtWidgets.QMainWindow):
     def _refresh_ai_status(self) -> None:
         settings = self.settings_store.load()
         model_id = settings.model_id.strip()
-        if settings.mock_mode or settings.provider_id == "mock":
-            self._set_ai_status("목업 모드", "목업", "#e9e3d3", "외부 AI를 호출하지 않는 목업 모드입니다.")
-            return
         if settings.provider_id == "local-cli":
             cli_label = f"{model_id or 'local'}-cli"
             self._set_ai_status(
@@ -530,7 +524,7 @@ class MainWindow(QtWidgets.QMainWindow):
             target_dir=target_dir,
             enabled_extensions=selected_extensions,
         )
-        if large_source_files and not updated.mock_mode and not self._confirm_large_source_files(large_source_files):
+        if large_source_files and not self._confirm_large_source_files(large_source_files):
             self.status_label.setText("큰 원본 파일 경고로 처리를 취소했습니다.")
             return
         self.settings_store.save(updated)
@@ -595,18 +589,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 status += " · 읽을 파일이 없습니다. 선택 확장자 파일이 폴더 바로 아래에 있는지 확인하세요."
             if large_source_files:
                 details = format_large_source_file_list(large_source_files)
-                if updated.mock_mode:
-                    status += (
-                        f"\n실제 AI로 실행하면 입력 한도를 넘을 수 있는 파일 {len(large_source_files)}개:\n"
-                        f"{details}"
-                    )
-                else:
-                    status += (
-                        f"\n큰 원본 파일 {len(large_source_files)}개를 처리했습니다. "
-                        f"AI 입력 한도를 넘을 수 있습니다.\n{details}"
-                    )
+                status += (
+                    f"\n큰 원본 파일 {len(large_source_files)}개를 처리했습니다. "
+                    f"AI 입력 한도를 넘을 수 있습니다.\n{details}"
+                )
             self.status_label.setText(status)
-            if not updated.mock_mode and result.classified_count > 0:
+            if result.classified_count > 0:
                 self._record_ai_connection_check(updated, True)
             self._set_dashboard_path(self.dashboard_path)
             if result.cancelled_stage:
@@ -626,9 +614,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._hide_import_progress()
             safe_message = sanitize_provider_error_message(str(exc))
             logger.warning("AI 처리 실패 (%s): %s", updated.provider_id, safe_message)
-            self.status_label.setText(f"AI 처리 실패: {safe_message} 목업 모드로 다시 실행할 수 있습니다.")
-            if not updated.mock_mode:
-                self._record_ai_connection_check(updated, False)
+            self.status_label.setText(f"AI 처리 실패: {safe_message} AI 설정에서 연결 상태를 확인한 뒤 다시 실행하세요.")
+            self._record_ai_connection_check(updated, False)
             self.open_dashboard_button.setEnabled(False)
             self.proposal_draft_button.setEnabled(False)
         except Exception as exc:
