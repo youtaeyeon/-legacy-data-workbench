@@ -54,5 +54,12 @@ def sanitize_provider_error_message(message: str, api_key: str = "") -> str:
         message,
     )
     message = re.sub(r"(?i)\bbearer\s+\S+", "Bearer [REDACTED]", message)
+    message = re.sub(
+        r"(?i)(?<![\w-])\"?(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret)\"?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
+        "[REDACTED]",
+        message,
+    )
     message = _redact_openai_key_error(message)
+    message = re.sub(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{10,}\b", "[REDACTED]", message)
+    message = re.sub(r"\bAIza[0-9A-Za-z_-]{20,}\b", "[REDACTED]", message)
     return _redact_masked_tokens(message)

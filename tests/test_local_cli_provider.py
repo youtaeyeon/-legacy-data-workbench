@@ -239,6 +239,37 @@ def test_missing_cli_timeout_nonzero_and_invalid_claude_json_are_translated(tmp_
         LocalCLIProvider("claude", temp_dir=tmp_path)._complete("prompt")
 
 
+def test_claude_json_error_prefers_result_and_shows_five_hour_reset_without_prompt_data(tmp_path, monkeypatch):
+    source_text = "병원 내부 원본 자료와 담당자 연락처"
+    prompt = json.dumps({"content": {"title": source_text}, "task": "summarize"}, ensure_ascii=False)
+    result_message = "You've hit your 5-hour limit · resets at 3:00 PM (America/Los_Angeles)"
+    output = json.dumps(
+        {
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": True,
+            "result": result_message,
+            "error": {"message": "metadata error that must not replace the result"},
+        }
+    )
+
+    monkeypatch.setattr("hospital_marketing.ai.adapters.local_cli_provider.shutil.which", lambda _name: "/bin/claude")
+    monkeypatch.setattr(
+        "hospital_marketing.ai.adapters.local_cli_provider.subprocess.run",
+        lambda *_args, **_kwargs: _completed(output, returncode=1),
+    )
+
+    with pytest.raises(ProviderRequestError) as exc:
+        LocalCLIProvider("claude", temp_dir=tmp_path)._complete(prompt)
+
+    message = str(exc.value)
+    assert "5시간 사용량 한도" in message
+    assert "초기화 시각: 3:00 PM (America/Los_Angeles)" in message
+    assert result_message in message
+    assert "metadata error" not in message
+    assert source_text not in message
+
+
 def test_local_cli_does_not_pass_app_api_key_environment_variables(tmp_path, monkeypatch):
     calls = []
 

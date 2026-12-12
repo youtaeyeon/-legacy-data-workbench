@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,131 @@ DEFAULT_TIMEOUT_SECONDS = 120
 STDIN_PROMPT_THRESHOLD = 8_000
 APP_API_KEY_ENV_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
 MAX_CLASSIFICATION_BATCH_SIZE = 20
+_USAGE_LIMIT_KEYWORDS = (
+    "rate limit",
+    "quota",
+    "usage limit",
+    "5-hour limit",
+    "5 hour limit",
+    "hit your limit",
+    "reached your limit",
+    "limit reached",
+    "session limit",
+    "weekly limit",
+    "429",
+    "한도",
+    "사용량",
+)
+_LOGIN_ERROR_KEYWORDS = (
+    "login",
+    "logged in",
+    "authenticate",
+    "authentication",
+    "unauthorized",
+    "인증",
+    "로그인",
+)
+
+
+def _iter_prompt_sensitive_values(value: Any):
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            yield text
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_prompt_sensitive_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_prompt_sensitive_values(item)
+
+
+def _redact_prompt_content(text: str, prompt: str) -> str:
+    if not text:
+        return ""
+    redacted = text
+    if prompt:
+        redacted = redacted.replace(prompt, "[REDACTED]")
+        try:
+            payload = json.loads(prompt)
+        except (json.JSONDecodeError, TypeError):
+            payload = None
+        if isinstance(payload, dict):
+            snippets = _iter_prompt_sensitive_values(payload)
+            for snippet in sorted(set(snippets), key=len, reverse=True):
+                redacted = redacted.replace(snippet, "[REDACTED]")
+    return redacted
+
+
+def _extract_claude_json_payload(output: str) -> dict[str, Any] | None:
+    stripped = output.strip()
+    if not stripped:
+        return None
+    try:
+        parsed = json.loads(stripped)
+        if isinstance(parsed, dict) and any(
+            key in parsed for key in ("result", "error", "message", "errors", "is_error", "type")
+        ):
+            return parsed
+    except (json.JSONDecodeError, TypeError):
+        pass
+    for line in reversed(stripped.splitlines()):
+        candidate = line.strip()
+        if not candidate or not candidate.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(parsed, dict) and any(
+            key in parsed for key in ("result", "error", "message", "errors", "is_error", "type")
+        ):
+            return parsed
+    return None
+
+
+def _extract_claude_error_detail(payload: dict[str, Any]) -> str:
+    result = payload.get("result")
+    if isinstance(result, str) and result.strip():
+        return result.strip()
+    error = payload.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip()
+    if isinstance(error, dict):
+        for key in ("message", "detail", "type"):
+            value = error.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    message = payload.get("message")
+    if isinstance(message, str) and message.strip():
+        return message.strip()
+    errors = payload.get("errors")
+    if isinstance(errors, list):
+        parts: list[str] = []
+        for item in errors:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, dict):
+                value = item.get("message") or item.get("detail")
+                if isinstance(value, str) and value.strip():
+                    parts.append(value.strip())
+        if parts:
+            return "; ".join(parts)
+    return ""
+
+
+def _extract_reset_time(detail: str) -> str | None:
+    match = re.search(
+        r"(?i)(?:will\s+reset(?:\s+at)?|resets?(?:\s+at)?|초기화(?:\s*시각)?\s*[:：]?)\s*([^\n.;|]+)",
+        detail,
+    )
+    if match is None:
+        return None
+    reset_time = match.group(1).strip(" \t\r\n.,;:|")
+    if not reset_time or len(reset_time) > 80:
+        return None
+    return reset_time
 
 
 class LocalCLIProvider(AIProvider):
@@ -112,32 +238,75 @@ class LocalCLIProvider(AIProvider):
         if self.cancel_event.is_set():
             raise ProviderRequestError("연결 테스트가 취소되었습니다.")
         if completed.returncode != 0:
-            raw_detail = (completed.stderr or completed.stdout).replace(prompt, "[REDACTED]")
-            detail = sanitize_provider_error_message(raw_detail)[:500]
-            lower_detail = detail.casefold()
-            if any(word in lower_detail for word in ("login", "logged in", "authenticate", "authentication", "unauthorized", "인증", "로그인")):
-                message = f"{self.cli} CLI 로그인이 필요합니다. CLI에서 계정 로그인을 확인해 주세요."
-            elif any(word in lower_detail for word in ("rate limit", "quota", "usage limit", "429", "한도", "사용량")):
-                message = f"{self.cli} CLI 사용량 한도에 도달했습니다. 서비스의 사용량과 구독 상태를 확인해 주세요."
-            else:
-                message = f"{self.cli} CLI 실행에 실패했습니다(종료 코드 {completed.returncode})."
-            if detail:
-                message += f" {detail}"
-            raise ProviderRequestError(sanitize_provider_error_message(message))
+            raise ProviderRequestError(
+                self._format_cli_error(
+                    returncode=completed.returncode,
+                    stdout=completed.stdout,
+                    stderr=completed.stderr,
+                    prompt=prompt,
+                )
+            )
 
         output = completed.stdout.strip()
         if not output:
             raise ProviderRequestError(f"{self.cli} CLI가 빈 응답을 반환했습니다.")
         if self.cli == "claude":
-            try:
-                payload = json.loads(output)
-                result = payload["result"]
-            except (json.JSONDecodeError, KeyError, TypeError):
-                raise ProviderRequestError("claude CLI의 JSON 응답을 읽을 수 없습니다.") from None
+            payload = _extract_claude_json_payload(output)
+            if payload is None:
+                raise ProviderRequestError("claude CLI의 JSON 응답을 읽을 수 없습니다.")
+            if payload.get("is_error") is True:
+                raise ProviderRequestError(
+                    self._format_cli_error(
+                        returncode=completed.returncode,
+                        stdout=completed.stdout,
+                        stderr=completed.stderr,
+                        prompt=prompt,
+                    )
+                )
+            result = payload.get("result")
             if not isinstance(result, str) or not result.strip():
                 raise ProviderRequestError("claude CLI의 JSON 응답에 결과 텍스트가 없습니다.")
             return result.strip()
         return output
+
+    def _format_cli_error(self, *, returncode: int, stdout: str, stderr: str, prompt: str) -> str:
+        raw_detail = ""
+        if self.cli == "claude":
+            for stream in (stdout, stderr):
+                payload = _extract_claude_json_payload(stream)
+                if payload is None:
+                    continue
+                raw_detail = _extract_claude_error_detail(payload)
+                if raw_detail:
+                    break
+            if not raw_detail:
+                raw_detail = stderr.strip() or stdout.strip()
+        else:
+            raw_detail = stderr.strip() or stdout.strip()
+
+        redacted_detail = _redact_prompt_content(raw_detail, prompt)
+        detail = sanitize_provider_error_message(redacted_detail)[:500]
+        lower_detail = detail.casefold()
+        if any(word in lower_detail for word in _LOGIN_ERROR_KEYWORDS):
+            message = f"{self.cli} CLI 로그인이 필요합니다. CLI에서 계정 로그인을 확인해 주세요."
+        elif any(word in lower_detail for word in _USAGE_LIMIT_KEYWORDS):
+            reset_time = _extract_reset_time(detail)
+            is_five_hour = any(token in lower_detail for token in ("5-hour", "5 hour", "5시간"))
+            limit_label = "5시간 사용량 한도" if is_five_hour else "사용량 한도"
+            if reset_time:
+                message = (
+                    f"{self.cli} CLI {limit_label}에 도달했습니다(초기화 시각: {reset_time}). "
+                    "초기화 후 다시 시도하거나 서비스의 사용량과 구독 상태를 확인해 주세요."
+                )
+            else:
+                message = f"{self.cli} CLI {limit_label}에 도달했습니다. 서비스의 사용량과 구독 상태를 확인해 주세요."
+        elif returncode != 0:
+            message = f"{self.cli} CLI 실행에 실패했습니다(종료 코드 {returncode})."
+        else:
+            message = f"{self.cli} CLI 실행에 실패했습니다."
+        if detail:
+            message += f" {detail}"
+        return sanitize_provider_error_message(message)
 
     def _complete(self, prompt: str) -> str:
         return self._invoke(prompt)
