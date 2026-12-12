@@ -775,6 +775,87 @@ def test_provider_error_shows_cause_and_cli_login_guidance(tmp_path):
     window.close()
 
 
+def test_provider_error_restores_current_partial_target_actions_and_renders_missing_dashboard(tmp_path):
+    from hospital_marketing.domain import Hospital
+    from hospital_marketing.repository import Repository
+
+    _app()
+    source = tmp_path / "source"
+    current_target = tmp_path / "current-target"
+    previous_target = tmp_path / "previous-target"
+    previous_dashboard = previous_target / "dashboard" / "index.html"
+    previous_dashboard.parent.mkdir(parents=True)
+    previous_dashboard.write_text("이전 Target 결과", encoding="utf-8")
+
+    repository = Repository(current_target / "data" / "app.db")
+    repository.initialize()
+    repository.upsert_hospital(Hospital("PARTIAL-001", "부분 저장 병원", "서울"))
+    repository.close()
+
+    class ProviderFailingWorkflow:
+        def run(self, *args, **kwargs):
+            raise ProviderRequestError("Claude 처리 실패")
+
+    opened = []
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(source_dir=source, target_dir=current_target))
+    window = MainWindow(
+        settings_store,
+        cast(ImportWorkflow, ProviderFailingWorkflow()),
+        open_path=opened.append,
+    )
+    window.dashboard_path = previous_dashboard
+
+    window.run_button.click()
+    _wait_for_import(window)
+
+    assert window.run_button.isEnabled()
+    assert window.settings_button.isEnabled()
+    assert not window.cancel_button.isEnabled()
+    assert not window._cancel_event.is_set()
+    assert not window.import_progress.isVisible()
+    assert not window.import_progress_label.isVisible()
+    assert "Claude 처리 실패" in window.status_label.text()
+    assert window.dashboard_path == current_target / "dashboard" / "index.html"
+    assert window.open_dashboard_button.isEnabled()
+    assert window.proposal_draft_button.isEnabled()
+
+    window.open_dashboard_button.click()
+
+    assert opened == [current_target / "dashboard" / "index.html"]
+    assert "부분 저장 병원" in (current_target / "dashboard" / "data.js").read_text(encoding="utf-8")
+    assert previous_dashboard.read_text(encoding="utf-8") == "이전 Target 결과"
+    window.close()
+
+
+def test_import_error_does_not_restore_previous_target_actions_when_current_target_is_empty(tmp_path):
+    _app()
+    current_target = tmp_path / "current-target"
+    previous_target = tmp_path / "previous-target"
+    previous_dashboard = previous_target / "dashboard" / "index.html"
+    previous_dashboard.parent.mkdir(parents=True)
+    previous_dashboard.write_text("이전 Target 결과", encoding="utf-8")
+
+    class FailingWorkflow:
+        def run(self, *args, **kwargs):
+            raise RuntimeError("원본에 문제가 있습니다")
+
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(source_dir=tmp_path / "source", target_dir=current_target))
+    window = MainWindow(settings_store, cast(ImportWorkflow, FailingWorkflow()))
+    window.dashboard_path = previous_dashboard
+
+    window.run_button.click()
+    _wait_for_import(window)
+
+    assert window.status_label.text() == "처리에 실패했습니다. 입력 파일과 설정을 확인한 뒤 다시 시도해 주세요."
+    assert window.dashboard_path is None
+    assert not window.open_dashboard_button.isEnabled()
+    assert not window.proposal_draft_button.isEnabled()
+    assert previous_dashboard.read_text(encoding="utf-8") == "이전 Target 결과"
+    window.close()
+
+
 def test_settings_default_to_subscription_cli(tmp_path):
     _app()
     dialog = SettingsDialog(SettingsStore(tmp_path / "settings.json"), CredentialStore(), ProviderRegistry())

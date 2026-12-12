@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-import os
+from contextlib import closing
 import inspect
 import logging
+import os
+import sqlite3
 from threading import Event
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -290,7 +292,7 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addStretch(1)
         self.setCentralWidget(central)
         if settings.target_dir:
-            self._set_dashboard_path(settings.target_dir / "dashboard" / "index.html")
+            self._sync_target_action_buttons(settings.target_dir, allow_existing_dashboard_html=True)
 
 
     def _choose_source(self) -> None:
@@ -350,7 +352,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if target_dir is not None:
                 if settings.target_dir != target_dir:
                     self.settings_store.save(replace(settings, target_dir=target_dir))
-                self._set_dashboard_path(target_dir / "dashboard" / "index.html")
+                self._sync_target_action_buttons(target_dir, allow_existing_dashboard_html=True)
             return
         entered_name = (
             dialog.hospital_name_edit.text().strip()
@@ -529,6 +531,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.settings_store.save(updated)
         self._cancel_event.clear()
+        self.dashboard_path = None
         self.open_dashboard_button.setEnabled(False)
         self.proposal_draft_button.setEnabled(False)
         self.run_button.setEnabled(False)
@@ -556,10 +559,16 @@ class MainWindow(QtWidgets.QMainWindow):
     @QtCore.Slot(object, object)
     def _on_import_finished(self, result, error) -> None:
         self.run_button.setEnabled(True)
+        self.settings_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
+        self._cancel_event.clear()
         context = self._import_context
         if context is None:
-            self._hide_import_progress()
+            self._reset_import_progress()
+            self._sync_target_action_buttons(
+                self._current_target_dir(),
+                allow_existing_dashboard_html=False,
+            )
             return
         updated, target_dir, large_source_files = context
         try:
@@ -596,7 +605,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.status_label.setText(status)
             if result.classified_count > 0:
                 self._record_ai_connection_check(updated, True)
-            self._set_dashboard_path(self.dashboard_path)
+            self._set_dashboard_path(self.dashboard_path, target_dir=target_dir)
             if result.cancelled_stage:
                 stage = {
                     "files": "파일 읽기",
@@ -611,19 +620,23 @@ class MainWindow(QtWidgets.QMainWindow):
             self.import_progress_label.setText("4/4 단계 · 처리 완료")
             QtCore.QTimer.singleShot(500, self._hide_import_progress_if_idle)
         except (ProviderConfigurationError, ProviderRequestError) as exc:
-            self._hide_import_progress()
+            self._reset_import_progress()
             safe_message = sanitize_provider_error_message(str(exc))
             logger.warning("AI 처리 실패 (%s): %s", updated.provider_id, safe_message)
             self.status_label.setText(f"AI 처리 실패: {safe_message} AI 설정에서 연결 상태를 확인한 뒤 다시 실행하세요.")
             self._record_ai_connection_check(updated, False)
-            self.open_dashboard_button.setEnabled(False)
-            self.proposal_draft_button.setEnabled(False)
+            self._sync_target_action_buttons(
+                self._current_target_dir(),
+                allow_existing_dashboard_html=False,
+            )
         except Exception as exc:
-            self._hide_import_progress()
+            self._reset_import_progress()
             log_exception(logger, logging.ERROR, "가져오기 처리 실패", exc)
             self.status_label.setText("처리에 실패했습니다. 입력 파일과 설정을 확인한 뒤 다시 시도해 주세요.")
-            self.open_dashboard_button.setEnabled(False)
-            self.proposal_draft_button.setEnabled(False)
+            self._sync_target_action_buttons(
+                self._current_target_dir(),
+                allow_existing_dashboard_html=False,
+            )
 
     def _record_ai_connection_check(self, settings: AppSettings, succeeded: bool) -> None:
         current = self.settings_store.load()
@@ -641,6 +654,12 @@ class MainWindow(QtWidgets.QMainWindow):
     def _hide_import_progress(self) -> None:
         self.import_progress.setVisible(False)
         self.import_progress_label.setVisible(False)
+
+    def _reset_import_progress(self) -> None:
+        self.import_progress.setValue(0)
+        self.import_progress.setFormat("%p%")
+        self.import_progress_label.setText("")
+        self._hide_import_progress()
 
     @QtCore.Slot()
     def _hide_import_progress_if_idle(self) -> None:
@@ -701,31 +720,64 @@ class MainWindow(QtWidgets.QMainWindow):
         except ValueError:
             return False
 
+    def _current_target_dir(self) -> Path | None:
+        target_text = self.target_path_edit.text().strip()
+        return Path(target_text) if target_text else None
+
+    @staticmethod
+    def _target_has_saved_hospitals(target_dir: Path | None) -> bool:
+        if target_dir is None:
+            return False
+        db_path = Path(target_dir) / "data" / "app.db"
+        if not db_path.is_file():
+            return False
+        try:
+            with closing(sqlite3.connect(db_path)) as connection:
+                table_exists = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hospitals'"
+                ).fetchone()
+                if table_exists is None:
+                    return False
+                return connection.execute("SELECT 1 FROM hospitals LIMIT 1").fetchone() is not None
+        except (sqlite3.Error, OSError):
+            return False
+
+    def _sync_target_action_buttons(
+        self,
+        target_dir: Path | None,
+        *,
+        allow_existing_dashboard_html: bool = False,
+    ) -> None:
+        if target_dir is None:
+            self.dashboard_path = None
+            self.open_dashboard_button.setEnabled(False)
+            self.proposal_draft_button.setEnabled(False)
+            return
+        target_dir = Path(target_dir)
+        dashboard_path = target_dir / "dashboard" / "index.html"
+        has_hospitals = self._target_has_saved_hospitals(target_dir)
+        can_open_dashboard = has_hospitals or (allow_existing_dashboard_html and dashboard_path.is_file())
+        self.dashboard_path = dashboard_path if can_open_dashboard else None
+        self.open_dashboard_button.setEnabled(can_open_dashboard)
+        self.proposal_draft_button.setEnabled(has_hospitals)
+
     def _on_target_path_changed(self, text: str) -> None:
         if self._import_thread is not None and self._import_thread.isRunning():
             return
         cleaned = text.strip()
-        if cleaned:
-            self._set_dashboard_path(Path(cleaned) / "dashboard" / "index.html")
-        else:
-            self.dashboard_path = None
-            self.open_dashboard_button.setEnabled(False)
-            self.proposal_draft_button.setEnabled(False)
+        self._sync_target_action_buttons(
+            Path(cleaned) if cleaned else None,
+            allow_existing_dashboard_html=True,
+        )
 
-    def _set_dashboard_path(self, path: Path) -> None:
+    def _set_dashboard_path(self, path: Path, *, target_dir: Path | None = None) -> None:
         self.dashboard_path = Path(path)
         self.open_dashboard_button.setEnabled(True)
-        self.proposal_draft_button.setEnabled(True)
+        resolved_target = target_dir if target_dir is not None else self._resolve_target_dir()
+        self.proposal_draft_button.setEnabled(self._target_has_saved_hospitals(resolved_target))
 
     def _resolve_target_dir(self) -> Path | None:
-        settings = self.settings_store.load()
-        target_dir = self._effective_target_dir(settings)
-        if target_dir is None and self.dashboard_path is not None:
-            if self.dashboard_path.parent.name == "dashboard":
-                target_dir = self.dashboard_path.parent.parent
-            else:
-                target_dir = self.dashboard_path.parent
-        return target_dir
+        return self._current_target_dir()
 
     def _open_proposal_draft_dialog(self) -> None:
         target_dir = self._resolve_target_dir()
