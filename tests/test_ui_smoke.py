@@ -567,6 +567,8 @@ def test_main_window_groups_paths_and_highlights_primary_action(tmp_path):
     assert "#f3eee2" in window.centralWidget().styleSheet()
     assert window.run_button.objectName() == "run_import_button"
     assert window.run_button.text() == "선택 파일 읽고 위키 생성"
+    assert not hasattr(window, "hospital_research_group")
+    assert not hasattr(window, "hospital_discovery_button")
     style = window.centralWidget().styleSheet()
     assert "QGroupBox::title" in style and "color: #000000" in style
     window.close()

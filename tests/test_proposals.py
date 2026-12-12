@@ -11,11 +11,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from docx import Document
 from PySide6 import QtCore, QtWidgets
 
-from hospital_marketing.ai.mock import MockProvider
-from hospital_marketing.channel_discovery import (
-    register_hospital_with_channels,
-    search_hospital_channels,
-)
 from hospital_marketing.domain import (
     AnalysisEvidence,
     Channel,
@@ -648,47 +643,66 @@ def test_proposal_draft_dialog_and_main_window_end_to_end(tmp_path):
     app.processEvents()
 
 
-def test_acceptance_direct_hospital_registration_and_excel_import_to_proposal_without_products(tmp_path):
-    """Issue #109 acceptance: both Excel import and direct registration flow end-to-end without product names."""
+def test_acceptance_existing_hospital_and_excel_import_to_proposal_without_products(tmp_path):
+    """Issue #109 acceptance: imported hospitals can produce proposals without product names."""
 
-    # Flow A: Direct registration without Excel or product keywords
-    direct_target = tmp_path / "direct-target"
-    direct_repo = Repository(direct_target / "data" / "app.db")
-    direct_repo.initialize()
-    mock_provider = MockProvider()
-    search_result = search_hospital_channels(
-        mock_provider,
-        Hospital("", "직접입력 목업의원", "부산 해운대구", address="부산광역시 해운대구 센텀로 10"),
-    )
-    assert search_result.candidates
-    reg = register_hospital_with_channels(
-        direct_repo,
-        hospital_name="직접입력 목업의원",
-        region="부산 해운대구",
+    # Flow A: An existing imported hospital can be reviewed and turned into a proposal.
+    existing_target = tmp_path / "existing-target"
+    existing_repo = Repository(existing_target / "data" / "app.db")
+    existing_repo.initialize()
+    existing_hospital = Hospital(
+        "EXCEL-109",
+        "기존 목업의원",
+        "부산 해운대구",
         address="부산광역시 해운대구 센텀로 10",
-        confirmed_channels=search_result.candidates,
     )
-    # Exclude one channel (e.g., Threads) during internal review
-    threads_url = next(ch.url for ch in direct_repo.list_channels(reg.hospital.hospital_id) if ch.platform == "스레드")
-    review = direct_repo.save_hospital_review(
+    existing_repo.upsert_hospital(existing_hospital)
+    existing_repo.add_channel(Channel(
+        existing_hospital.hospital_id,
+        "홈페이지",
+        "기존 목업의원 공식 홈페이지",
+        "https://existing-clinic.example.test",
+    ))
+    existing_repo.add_channel(Channel(
+        existing_hospital.hospital_id,
+        "유튜브",
+        "기존 목업의원 공식 유튜브",
+        "https://youtube.com/@existing-clinic",
+    ))
+    existing_repo.add_channel(Channel(
+        existing_hospital.hospital_id,
+        "스레드",
+        "기존 목업의원 공식 스레드",
+        "https://threads.net/@existing-clinic",
+    ))
+    threads_url = "https://threads.net/@existing-clinic"
+    review = existing_repo.save_hospital_review(
         HospitalReview(
-            hospital_id=reg.hospital.hospital_id,
-            summary="해운대 지역 신규 직접 등록 병원입니다.",
+            hospital_id=existing_hospital.hospital_id,
+            summary="해운대 지역 기존 조사 병원입니다.",
             planning_memo="유튜브·인스타그램 중심 브랜딩 제안",
             review_status="approved",
             excluded_channels=(threads_url,),
         )
     )
-    direct_draft = build_hospital_proposal_draft(direct_repo, reg.hospital.hospital_id, review=review)
-    direct_saved = save_proposal_files(direct_target, reg.hospital.hospital_id, direct_draft.markdown)
-    assert direct_saved.markdown_path.is_file()
-    assert direct_saved.docx_path is not None and direct_saved.docx_path.is_file()
-    assert "해운대 지역 신규 직접 등록 병원입니다." in direct_draft.markdown
-    assert "유튜브·인스타그램 중심 브랜딩 제안" in direct_draft.markdown
-    assert threads_url not in direct_draft.markdown
-    assert "### [공개 자료 확인 사실]" in direct_draft.markdown
-    assert "### [대행사 제안]" in direct_draft.markdown
-    direct_repo.close()
+    existing_draft = build_hospital_proposal_draft(
+        existing_repo,
+        existing_hospital.hospital_id,
+        review=review,
+    )
+    existing_saved = save_proposal_files(
+        existing_target,
+        existing_hospital.hospital_id,
+        existing_draft.markdown,
+    )
+    assert existing_saved.markdown_path.is_file()
+    assert existing_saved.docx_path is not None and existing_saved.docx_path.is_file()
+    assert "해운대 지역 기존 조사 병원입니다." in existing_draft.markdown
+    assert "유튜브·인스타그램 중심 브랜딩 제안" in existing_draft.markdown
+    assert threads_url not in existing_draft.markdown
+    assert "### [공개 자료 확인 사실]" in existing_draft.markdown
+    assert "### [대행사 제안]" in existing_draft.markdown
+    existing_repo.close()
 
     # Flow B: Excel import -> source-backed public analysis -> review -> editable proposal draft (no product keywords)
     excel_source = tmp_path / "excel-source"

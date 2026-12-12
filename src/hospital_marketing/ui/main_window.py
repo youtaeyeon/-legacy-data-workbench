@@ -34,7 +34,6 @@ from ..outputs.dashboard import render_dashboard_for_target
 from ..version import APP_VERSION
 from ..workflow import ImportWorkflow, WorkflowProgress
 from .settings_dialog import SettingsDialog
-from .hospital_channel_search_dialog import HospitalChannelSearchDialog
 from .proposal_draft_dialog import ProposalDraftDialog
 
 
@@ -214,22 +213,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.paths_group.installEventFilter(self)
         layout.addWidget(self.paths_group)
 
-        self.hospital_research_group = QtWidgets.QGroupBox("병원 온라인 조사 · 등록")
-        research_layout = QtWidgets.QHBoxLayout(self.hospital_research_group)
-        research_layout.setSpacing(12)
-        self.hospital_research_hint = QtWidgets.QLabel(
-            "팝업에서 병원명·지역·주소를 입력해 공식 홈페이지·SNS를 탐색하고 후보를 확인한 뒤 등록합니다."
-        )
-        self.hospital_research_hint.setObjectName("hospital_research_hint")
-        self.hospital_research_hint.setStyleSheet("color: #000000;")
-        self.hospital_research_hint.setWordWrap(True)
-        self.hospital_discovery_button = QtWidgets.QPushButton("공식 홈페이지·SNS 탐색")
-        self.hospital_discovery_button.setObjectName("hospital_discovery_button")
-        self.hospital_discovery_button.clicked.connect(self._open_hospital_discovery)
-        research_layout.addWidget(self.hospital_research_hint, 1)
-        research_layout.addWidget(self.hospital_discovery_button)
-        layout.addWidget(self.hospital_research_group)
-
         self.extensions_group = QtWidgets.QGroupBox("읽을 파일 확장자")
         extension_layout = QtWidgets.QGridLayout(self.extensions_group)
         extension_layout.setHorizontalSpacing(18)
@@ -306,75 +289,6 @@ class MainWindow(QtWidgets.QMainWindow):
         selected = QtWidgets.QFileDialog.getExistingDirectory(self, "Target 폴더 선택", current)
         if selected:
             self.target_path_edit.setText(selected)
-
-    @staticmethod
-    def _hospital_discovery_provider(settings: AppSettings):
-        from ..ai.adapters.local_cli_provider import LocalCLIProvider
-
-        if settings.provider_id == "local-cli" and settings.model_id.strip().casefold() == "claude":
-            return LocalCLIProvider("claude")
-        return None
-
-    def _effective_target_dir(self, settings: AppSettings) -> Path | None:
-        target_text = self.target_path_edit.text().strip()
-        if target_text:
-            return Path(target_text)
-        return settings.target_dir
-
-    def _open_hospital_discovery(self) -> None:
-        settings = self.settings_store.load()
-        provider = self._hospital_discovery_provider(settings)
-        target_dir = self._effective_target_dir(settings)
-        dialog = HospitalChannelSearchDialog(
-            provider,
-            "",
-            region="",
-            address="",
-            target_dir=target_dir,
-            parent=self,
-        )
-        dialog.exec()
-        registration = getattr(dialog, "registration_result", None)
-        if registration is not None:
-            action = "등록" if registration.created else "업데이트"
-            if getattr(registration, "existing_channel_count", 0) > 0:
-                channel_summary = (
-                    f"신규 채널 {registration.added_channel_count}개 · "
-                    f"기존 유지 {registration.existing_channel_count}개"
-                )
-            else:
-                channel_summary = f"공식 채널 {registration.registered_channel_count}개"
-            self.status_label.setText(
-                f"{registration.hospital.hospital_name} {action} 완료 "
-                f"(ID: {registration.hospital.hospital_id} · {channel_summary} · "
-                f"확인 필요 후보 {registration.pending_candidate_count}개)"
-            )
-            if target_dir is not None:
-                if settings.target_dir != target_dir:
-                    self.settings_store.save(replace(settings, target_dir=target_dir))
-                self._sync_target_action_buttons(target_dir, allow_existing_dashboard_html=True)
-            return
-        entered_name = (
-            dialog.hospital_name_edit.text().strip()
-            if hasattr(dialog, "hospital_name_edit")
-            else ""
-        )
-        subject = entered_name or "병원"
-        search_result = getattr(dialog, "search_result", None)
-        if search_result is not None:
-            if search_result.candidates:
-                self.status_label.setText(
-                    f"{subject} 온라인 조사 완료 · {search_result.status_label} · "
-                    f"후보 {len(search_result.candidates)}개를 확인했습니다."
-                )
-            else:
-                self.status_label.setText(
-                    f"{subject} 온라인 조사 결과 · {search_result.status_label}"
-                )
-        elif dialog.candidates:
-            self.status_label.setText(
-                f"{subject} 온라인 조사 완료 · 공식 홈페이지·SNS 후보 {len(dialog.candidates)}개를 확인하세요."
-            )
 
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
         if watched is self.paths_group and event.type() in (
