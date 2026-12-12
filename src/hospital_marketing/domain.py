@@ -13,6 +13,19 @@ class Hospital:
 
 
 @dataclass(frozen=True)
+class HospitalInvestigation:
+    """Persisted state for the background public-channel investigation."""
+
+    hospital_id: str
+    status: str
+    attempt_count: int = 0
+    error: str = ""
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass(frozen=True)
 class EquipmentDelivery:
     hospital_id: str
     product_name: str

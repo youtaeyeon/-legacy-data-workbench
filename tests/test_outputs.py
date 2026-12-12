@@ -382,6 +382,20 @@ def test_external_dashboard_data_has_stable_version_and_polling_state_restore(tm
     repository.close()
 
 
+def test_dashboard_exposes_background_investigation_state(tmp_path):
+    repository = _repository(tmp_path)
+    repository.ensure_hospital_investigation("MOCK-001")
+    dashboard = render_dashboard(repository, tmp_path / "dashboard" / "index.html")
+
+    data = _dashboard_data(dashboard)
+    hospital = data["hospitals"][0]
+    assert hospital["investigation_status"] == "pending"
+    html = dashboard.read_text(encoding="utf-8")
+    assert "investigationStatusLabel" in html
+    assert "investigationStatusLabel(h.investigation_status)" in html
+    repository.close()
+
+
 def test_dashboard_data_version_changes_only_when_payload_changes(tmp_path):
     repository = _repository(tmp_path)
     dashboard = tmp_path / "dashboard" / "index.html"

@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
 from collections.abc import Callable, Sequence
@@ -54,6 +55,18 @@ def convert_source_documents(
             document = read_document(source_file, root=source_dir)
             if not document.text.strip():
                 raise DocumentExtractionError(f"추출된 텍스트가 없습니다: {source_file.name}")
+            output = markdown_output_path(source_dir, target_dir, source_file)
+            source_hash = hashlib.sha256(source_file.read_bytes()).hexdigest()
+            if output.is_file():
+                try:
+                    existing = output.read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    existing = ""
+                metadata_parts = existing.split("---", 2)
+                if len(metadata_parts) == 3 and f"source_hash: {source_hash}" in metadata_parts[1]:
+                    result.converted_paths.append(output)
+                    result.files_converted += 1
+                    continue
             converted = provider.convert_document_to_markdown(
                 document.relative_path.as_posix(), document.text
             )
@@ -64,11 +77,11 @@ def convert_source_documents(
                     "---",
                     f"source: {json.dumps(document.relative_path.as_posix(), ensure_ascii=False)}",
                     f"format: {json.dumps(document.extension, ensure_ascii=False)}",
+                    f"source_hash: {source_hash}",
                     "---",
                     "",
                 )
             )
-            output = markdown_output_path(source_dir, target_dir, source_file)
             output.parent.mkdir(parents=True, exist_ok=True)
             temporary = output.with_name(f".{output.name}.tmp")
             temporary.write_text(metadata + converted.strip() + "\n", encoding="utf-8")

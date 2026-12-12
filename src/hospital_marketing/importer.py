@@ -214,6 +214,9 @@ class ImportService:
             for hospital_id, hospital, file_name, row_number in candidate_rows
             if (file_name, hospital_id) not in duplicate_ids
         ]
+        report.source_hospital_ids = list(dict.fromkeys(
+            hospital.hospital_id for hospital, _, _ in incoming
+        ))
 
         if has_snapshot:
             stored_ids = {hospital.hospital_id for hospital in self.repository.list_hospitals()}
@@ -230,6 +233,9 @@ class ImportService:
             report.unchanged_count = 0
             report.inserted_hospital_ids.clear()
             report.updated_hospital_ids.clear()
+            report.changed_hospital_ids.clear()
+            report.hospital_fields_changed_ids.clear()
+            report.source_hospital_ids.clear()
             report.files_failed += 1
             report.issues.append(ImportIssue(source_dir.name, None, None, None, "database_error", "저장 중 데이터베이스 오류가 발생해 이번 가져오기 전체를 취소했습니다."))
         except Exception:
@@ -238,6 +244,9 @@ class ImportService:
             report.unchanged_count = 0
             report.inserted_hospital_ids.clear()
             report.updated_hospital_ids.clear()
+            report.changed_hospital_ids.clear()
+            report.hospital_fields_changed_ids.clear()
+            report.source_hospital_ids.clear()
             report.files_failed += 1
             report.issues.append(ImportIssue(source_dir.name, None, None, None, "import_error", "가져오기 중 예상하지 못한 오류가 발생해 이번 가져오기 전체를 취소했습니다."))
         return report
@@ -250,6 +259,10 @@ class ImportService:
                 report.inserted_count += 1
                 if incoming_hospital.hospital_id not in report.inserted_hospital_ids:
                     report.inserted_hospital_ids.append(incoming_hospital.hospital_id)
+                if incoming_hospital.hospital_id not in report.changed_hospital_ids:
+                    report.changed_hospital_ids.append(incoming_hospital.hospital_id)
+                if incoming_hospital.hospital_id not in report.hospital_fields_changed_ids:
+                    report.hospital_fields_changed_ids.append(incoming_hospital.hospital_id)
                 continue
             merged = Hospital(
                 hospital_id=incoming_hospital.hospital_id,
@@ -267,6 +280,10 @@ class ImportService:
             for change in changes:
                 self.repository.record_change(change)
             report.updated_count += 1
+            if incoming_hospital.hospital_id not in report.changed_hospital_ids:
+                report.changed_hospital_ids.append(incoming_hospital.hospital_id)
+            if incoming_hospital.hospital_id not in report.hospital_fields_changed_ids:
+                report.hospital_fields_changed_ids.append(incoming_hospital.hospital_id)
             if incoming_hospital.hospital_id not in report.updated_hospital_ids:
                 report.updated_hospital_ids.append(incoming_hospital.hospital_id)
 
@@ -314,16 +331,22 @@ class ImportService:
                                 report.issues.append(ImportIssue(file_name, sheet_name, row_number, "content_url", "unknown_content_url", "연결된 콘텐츠 URL을 찾을 수 없어 행을 건너뛰었습니다."))
                                 continue
                             try:
+                                script_exists = self.repository.connection.execute(
+                                    "SELECT 1 FROM content_scripts WHERE content_url=?", (content_url,)
+                                ).fetchone() is not None
                                 changed = self.repository.upsert_script(ContentScript(
                                     content_url, str(_cell(row, headers, "script_text") or "").strip(),
                                     str(_cell(row, headers, "summary") or "").strip(), status,
                                     _parse_date(_cell(row, headers, "collected_at")),
                                 ))
-                                if changed:
-                                    report.updated_count += 1
+                                if changed or not script_exists:
                                     hospital_id = linked["hospital_id"]
-                                    if hospital_id not in report.updated_hospital_ids:
-                                        report.updated_hospital_ids.append(hospital_id)
+                                    if hospital_id not in report.changed_hospital_ids:
+                                        report.changed_hospital_ids.append(hospital_id)
+                                    if changed:
+                                        report.updated_count += 1
+                                        if hospital_id not in report.updated_hospital_ids:
+                                            report.updated_hospital_ids.append(hospital_id)
                             except (TypeError, ValueError) as exc:
                                 report.issues.append(ImportIssue(file_name, sheet_name, row_number, None, "invalid_value", str(exc)))
                             continue
@@ -338,16 +361,16 @@ class ImportService:
                         try:
                             if sheet_name == "Deliveries":
                                 quantity = int(_cell(row, headers, "quantity"))
-                                self.repository.add_delivery(EquipmentDelivery(hospital_id, str(_cell(row, headers, "product_name")).strip(), _parse_date(_cell(row, headers, "delivery_date")), quantity))
+                                changed = self.repository.add_delivery(EquipmentDelivery(hospital_id, str(_cell(row, headers, "product_name")).strip(), _parse_date(_cell(row, headers, "delivery_date")), quantity))
                             elif sheet_name == "Materials":
                                 quantity = int(_cell(row, headers, "quantity"))
-                                self.repository.add_material(MarketingMaterial(hospital_id, str(_cell(row, headers, "product_name")).strip(), str(_cell(row, headers, "material_name")).strip(), quantity, str(_cell(row, headers, "status")).strip()))
+                                changed = self.repository.add_material(MarketingMaterial(hospital_id, str(_cell(row, headers, "product_name")).strip(), str(_cell(row, headers, "material_name")).strip(), quantity, str(_cell(row, headers, "status")).strip()))
                             elif sheet_name == "Channels":
-                                self.repository.add_channel(Channel(hospital_id, str(_cell(row, headers, "platform")).strip(), str(_cell(row, headers, "channel_name")).strip(), str(_cell(row, headers, "url")).strip()))
+                                changed = self.repository.add_channel(Channel(hospital_id, str(_cell(row, headers, "platform")).strip(), str(_cell(row, headers, "channel_name")).strip(), str(_cell(row, headers, "url")).strip()))
                             else:
                                 published_at = _parse_date(_cell(row, headers, "published_at"))
                                 matched_product = _cell(row, headers, "matched_product")
-                                self.repository.add_content(ContentItem(
+                                changed = self.repository.add_content(ContentItem(
                                     hospital_id=hospital_id,
                                     platform=str(_cell(row, headers, "platform")).strip(),
                                     title=str(_cell(row, headers, "title")).strip(),
@@ -358,6 +381,8 @@ class ImportService:
                                     relevance_status="pending",
                                     evidence=None,
                                 ))
+                            if changed and hospital_id not in report.changed_hospital_ids:
+                                report.changed_hospital_ids.append(hospital_id)
                         except (TypeError, ValueError) as exc:
                             report.issues.append(ImportIssue(file_name, sheet_name, row_number, None, "invalid_value", str(exc)))
             finally:

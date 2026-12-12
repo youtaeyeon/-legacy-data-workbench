@@ -17,11 +17,26 @@ from .domain import (
     EquipmentUsage,
     FieldChange,
     Hospital,
+    HospitalInvestigation,
     HospitalReview,
     MarketingMaterial,
     PublicMaterial,
     VideoAnalysis,
 )
+
+
+INVESTIGATION_PENDING = "pending"
+INVESTIGATION_COLLECTING = "collecting"
+INVESTIGATION_COMPLETED = "completed"
+INVESTIGATION_FAILED = "failed"
+INVESTIGATION_CANCELLED = "cancelled"
+INVESTIGATION_STATUSES = frozenset({
+    INVESTIGATION_PENDING,
+    INVESTIGATION_COLLECTING,
+    INVESTIGATION_COMPLETED,
+    INVESTIGATION_FAILED,
+    INVESTIGATION_CANCELLED,
+})
 
 
 SCHEMA = """
@@ -145,6 +160,15 @@ CREATE TABLE IF NOT EXISTS public_collection_status (
     checked_at TEXT,
     UNIQUE(hospital_id, platform)
 );
+CREATE TABLE IF NOT EXISTS hospital_investigations (
+    hospital_id TEXT PRIMARY KEY REFERENCES hospitals(hospital_id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    started_at TEXT,
+    completed_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 
@@ -226,6 +250,19 @@ def _public_material_from_row(row: sqlite3.Row) -> PublicMaterial:
         topics=tuple(str(item) for item in _json_list(row["topics_json"])),
         evidence=evidence,
         analysis_error=row["analysis_error"],
+    )
+
+
+def _investigation_from_row(row: sqlite3.Row) -> HospitalInvestigation:
+    status = row["status"] if row["status"] in INVESTIGATION_STATUSES else INVESTIGATION_PENDING
+    return HospitalInvestigation(
+        hospital_id=row["hospital_id"],
+        status=status,
+        attempt_count=int(row["attempt_count"] or 0),
+        error=row["error"] or "",
+        started_at=_as_datetime(row["started_at"]),
+        completed_at=_as_datetime(row["completed_at"]),
+        updated_at=_as_datetime(row["updated_at"]),
     )
 
 
@@ -318,6 +355,136 @@ class Repository:
             for row in rows
         ]
 
+    def _has_saved_collection_evidence(self, hospital_id: str) -> bool:
+        queries = (
+            ("SELECT 1 FROM public_materials WHERE hospital_id=? LIMIT 1", (hospital_id,)),
+            (
+                "SELECT 1 FROM public_collection_status "
+                "WHERE hospital_id=? AND status NOT IN ('failed', '') LIMIT 1",
+                (hospital_id,),
+            ),
+            ("SELECT 1 FROM channels WHERE hospital_id=? AND source='자동 수집' LIMIT 1", (hospital_id,)),
+        )
+        return any(self.connection.execute(sql, params).fetchone() is not None for sql, params in queries)
+
+    def get_hospital_investigation(self, hospital_id: str) -> HospitalInvestigation | None:
+        row = self.connection.execute(
+            "SELECT * FROM hospital_investigations WHERE hospital_id=?", (hospital_id,)
+        ).fetchone()
+        return _investigation_from_row(row) if row is not None else None
+
+    def list_hospital_investigations(self) -> list[HospitalInvestigation]:
+        rows = self.connection.execute(
+            "SELECT * FROM hospital_investigations ORDER BY hospital_id"
+        ).fetchall()
+        return [_investigation_from_row(row) for row in rows]
+
+    def ensure_hospital_investigation(
+        self,
+        hospital_id: str,
+        *,
+        reset: bool = False,
+    ) -> tuple[HospitalInvestigation, bool]:
+        """Create or normalize a persisted investigation state.
+
+        A pre-feature database has no state rows. Existing collection evidence is
+        treated as completed; otherwise the hospital remains eligible for retry.
+        A collecting row from a crashed run is deliberately made pending so the
+        next invocation can resume it.
+        """
+
+        row = self.connection.execute(
+            "SELECT * FROM hospital_investigations WHERE hospital_id=?", (hospital_id,)
+        ).fetchone()
+        now = datetime.now(timezone.utc)
+        changed = False
+        if row is None:
+            status = INVESTIGATION_COMPLETED if self._has_saved_collection_evidence(hospital_id) else INVESTIGATION_PENDING
+            completed_at = _iso(now) if status == INVESTIGATION_COMPLETED else None
+            self.connection.execute(
+                """INSERT INTO hospital_investigations
+                   (hospital_id, status, attempt_count, error, completed_at, updated_at)
+                   VALUES (?, ?, 0, '', ?, ?)""",
+                (hospital_id, status, completed_at, _iso(now)),
+            )
+            changed = True
+        else:
+            status = row["status"]
+            if status not in INVESTIGATION_STATUSES or status == INVESTIGATION_COLLECTING:
+                self.connection.execute(
+                    """UPDATE hospital_investigations
+                       SET status=?, error=?, completed_at=NULL, updated_at=?
+                       WHERE hospital_id=?""",
+                    (
+                        INVESTIGATION_PENDING,
+                        "이전 실행이 중단되어 다시 시도합니다." if status == INVESTIGATION_COLLECTING else "",
+                        _iso(now),
+                        hospital_id,
+                    ),
+                )
+                changed = True
+            elif reset and status != INVESTIGATION_PENDING:
+                self.connection.execute(
+                    """UPDATE hospital_investigations
+                       SET status=?, error='', completed_at=NULL, updated_at=?
+                       WHERE hospital_id=?""",
+                    (INVESTIGATION_PENDING, _iso(now), hospital_id),
+                )
+                changed = True
+        current = self.get_hospital_investigation(hospital_id)
+        assert current is not None
+        return current, changed
+
+    def begin_hospital_investigation(self, hospital_id: str) -> HospitalInvestigation:
+        self.ensure_hospital_investigation(hospital_id)
+        now = datetime.now(timezone.utc)
+        self.connection.execute(
+            """UPDATE hospital_investigations
+               SET status=?, attempt_count=attempt_count+1, error='', started_at=?,
+                   completed_at=NULL, updated_at=?
+               WHERE hospital_id=?""",
+            (INVESTIGATION_COLLECTING, _iso(now), _iso(now), hospital_id),
+        )
+        result = self.get_hospital_investigation(hospital_id)
+        assert result is not None
+        return result
+
+    def complete_hospital_investigation(self, hospital_id: str) -> HospitalInvestigation:
+        now = datetime.now(timezone.utc)
+        self.connection.execute(
+            """UPDATE hospital_investigations
+               SET status=?, error='', completed_at=?, updated_at=?
+               WHERE hospital_id=?""",
+            (INVESTIGATION_COMPLETED, _iso(now), _iso(now), hospital_id),
+        )
+        result = self.get_hospital_investigation(hospital_id)
+        assert result is not None
+        return result
+
+    def fail_hospital_investigation(self, hospital_id: str, error: str) -> HospitalInvestigation:
+        now = datetime.now(timezone.utc)
+        self.connection.execute(
+            """UPDATE hospital_investigations
+               SET status=?, error=?, completed_at=NULL, updated_at=?
+               WHERE hospital_id=?""",
+            (INVESTIGATION_FAILED, str(error)[:300], _iso(now), hospital_id),
+        )
+        result = self.get_hospital_investigation(hospital_id)
+        assert result is not None
+        return result
+
+    def cancel_hospital_investigation(self, hospital_id: str, reason: str = "사용자가 취소했습니다.") -> HospitalInvestigation:
+        now = datetime.now(timezone.utc)
+        self.connection.execute(
+            """UPDATE hospital_investigations
+               SET status=?, error=?, completed_at=NULL, updated_at=?
+               WHERE hospital_id=?""",
+            (INVESTIGATION_CANCELLED, str(reason)[:300], _iso(now), hospital_id),
+        )
+        result = self.get_hospital_investigation(hospital_id)
+        assert result is not None
+        return result
+
     def get_hospital_summary(self, hospital_id: str) -> str | None:
         row = self.connection.execute(
             "SELECT summary FROM hospital_summaries WHERE hospital_id=?", (hospital_id,)
@@ -404,13 +571,21 @@ class Repository:
         ).fetchall()
         return [FieldChange(row["hospital_id"], row["field_name"], row["old_value"], row["new_value"]) for row in rows]
 
-    def add_delivery(self, delivery: EquipmentDelivery) -> None:
+    def add_delivery(self, delivery: EquipmentDelivery) -> bool:
+        values = (delivery.hospital_id, delivery.product_name, _iso(delivery.delivery_date), delivery.quantity)
+        old = self.connection.execute(
+            "SELECT delivery_date, quantity FROM deliveries WHERE hospital_id=? AND product_name=? AND delivery_date IS ?",
+            (delivery.hospital_id, delivery.product_name, _iso(delivery.delivery_date)),
+        ).fetchone()
+        if old is not None and (old["delivery_date"], old["quantity"]) == (values[2], values[3]):
+            return False
         self.connection.execute(
             """INSERT INTO deliveries (hospital_id, product_name, delivery_date, quantity)
                VALUES (?, ?, ?, ?)
                ON CONFLICT(hospital_id, product_name, delivery_date) DO UPDATE SET quantity=excluded.quantity""",
-            (delivery.hospital_id, delivery.product_name, _iso(delivery.delivery_date), delivery.quantity),
+            values,
         )
+        return True
 
     def list_deliveries(self, hospital_id: str) -> list[EquipmentDelivery]:
         rows = self.connection.execute(
@@ -418,14 +593,22 @@ class Repository:
         ).fetchall()
         return [EquipmentDelivery(row["hospital_id"], row["product_name"], _as_date(row["delivery_date"]), row["quantity"]) for row in rows]
 
-    def add_material(self, material: MarketingMaterial) -> None:
+    def add_material(self, material: MarketingMaterial) -> bool:
+        values = (material.hospital_id, material.product_name, material.material_name, material.quantity, material.status)
+        old = self.connection.execute(
+            "SELECT quantity, status FROM materials WHERE hospital_id=? AND product_name=? AND material_name=?",
+            values[:3],
+        ).fetchone()
+        if old is not None and (old["quantity"], old["status"]) == (values[3], values[4]):
+            return False
         self.connection.execute(
             """INSERT INTO materials (hospital_id, product_name, material_name, quantity, status)
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(hospital_id, product_name, material_name) DO UPDATE SET
                  quantity=excluded.quantity, status=excluded.status""",
-            (material.hospital_id, material.product_name, material.material_name, material.quantity, material.status),
+            values,
         )
+        return True
 
     def list_materials(self, hospital_id: str) -> list[MarketingMaterial]:
         rows = self.connection.execute(
@@ -433,13 +616,20 @@ class Repository:
         ).fetchall()
         return [MarketingMaterial(row["hospital_id"], row["product_name"], row["material_name"], row["quantity"], row["status"]) for row in rows]
 
-    def add_channel(self, channel: Channel) -> None:
+    def add_channel(self, channel: Channel) -> bool:
+        old = self.connection.execute(
+            "SELECT channel_name FROM channels WHERE hospital_id=? AND platform=? AND url=?",
+            (channel.hospital_id, channel.platform, channel.url),
+        ).fetchone()
+        if old is not None and old["channel_name"] == channel.channel_name:
+            return False
         self.connection.execute(
             """INSERT INTO channels (hospital_id, platform, channel_name, url)
                VALUES (?, ?, ?, ?)
                ON CONFLICT(hospital_id, platform, url) DO UPDATE SET channel_name=excluded.channel_name""",
             (channel.hospital_id, channel.platform, channel.channel_name, channel.url),
         )
+        return True
 
     def list_channels(self, hospital_id: str) -> list[Channel]:
         rows = self.connection.execute(
@@ -487,7 +677,27 @@ class Repository:
         )
         return cursor.rowcount == 1
 
-    def add_content(self, content: ContentItem) -> None:
+    def add_content(self, content: ContentItem) -> bool:
+        values = (
+            content.hospital_id,
+            content.platform,
+            content.title,
+            content.url,
+            content.description,
+            _iso(content.published_at),
+            content.matched_product,
+            content.relevance_status,
+            content.evidence,
+        )
+        old = self.connection.execute(
+            """SELECT title, description, published_at, matched_product, relevance_status, evidence
+               FROM contents WHERE hospital_id=? AND platform=? AND url=?""",
+            (content.hospital_id, content.platform, content.url),
+        ).fetchone()
+        if old is not None and tuple(old[key] for key in (
+            "title", "description", "published_at", "matched_product", "relevance_status", "evidence"
+        )) == (values[2], values[4], values[5], values[6], values[7], values[8]):
+            return False
         self.connection.execute(
             """INSERT INTO contents
                (hospital_id, platform, title, url, description, published_at, matched_product, relevance_status, evidence)
@@ -496,18 +706,9 @@ class Repository:
                  title=excluded.title, description=excluded.description, published_at=excluded.published_at,
                  matched_product=excluded.matched_product, relevance_status=excluded.relevance_status,
                  evidence=excluded.evidence""",
-            (
-                content.hospital_id,
-                content.platform,
-                content.title,
-                content.url,
-                content.description,
-                _iso(content.published_at),
-                content.matched_product,
-                content.relevance_status,
-                content.evidence,
-            ),
+            values,
         )
+        return True
 
     def upsert_script(self, script: ContentScript) -> bool:
         old = self.connection.execute("SELECT * FROM content_scripts WHERE content_url=?", (script.content_url,)).fetchone()

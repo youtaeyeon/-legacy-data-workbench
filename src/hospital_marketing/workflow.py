@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, replace
+import logging
+import time
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Sequence
@@ -14,7 +16,7 @@ from .documents.conversion import convert_source_documents
 from .documents.size_warnings import find_large_source_files, large_source_file_issue
 from .domain import Channel, ContentItem, ContentScript
 from .channel_discovery import ChannelDiscoveryService, parse_discovery_response
-from .providers import ProviderRequestError
+from .providers import ProviderRequestError, sanitize_provider_error_message
 from .importer import ImportService
 from .outputs.dashboard import refresh_dashboard
 from .outputs.generate import OutputManifest, generate_outputs
@@ -33,8 +35,11 @@ from .public_content import (
     parse_video_analysis_response,
 )
 from .report import ImportReport
-from .repository import Repository
+from .repository import INVESTIGATION_COMPLETED, Repository
 from .settings import SettingsStore
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,11 @@ class WorkflowResult:
     video_analyses_completed: int = 0
     video_analyses_partial: int = 0
     video_analysis_failures: int = 0
+    stage_durations: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def timings(self) -> dict[str, float]:
+        return self.stage_durations
 
 
 @dataclass(frozen=True)
@@ -92,12 +102,14 @@ class ImportWorkflow:
         mock_mode: bool = True,
         enabled_extensions: Sequence[str] | None = None,
         on_progress: Callable[[WorkflowProgress], None] | None = None,
+        on_dashboard_ready: Callable[[Path], None] | None = None,
         cancel_event=None,
     ) -> WorkflowResult:
         source_dir = Path(source_dir)
         target_dir = Path(target_dir)
         settings = self.settings_store.load()
         last_percent = 0
+        stage_durations: dict[str, float] = {}
 
         def report_progress(stage: str, current: int, total: int, message: str) -> None:
             nonlocal last_percent
@@ -132,15 +144,32 @@ class ImportWorkflow:
                     on_progress(WorkflowProgress("outputs", 0, 1, "대시보드 갱신에 실패했습니다.", last_percent))
 
         try:
-            existing_ids = {hospital.hospital_id for hospital in repository.list_hospitals()}
+            import_started = time.perf_counter()
             report = ImportService(repository).import_folder(
                 source_dir,
                 enabled_extensions=extensions,
                 exclude_dir=target_dir,
                 on_progress=lambda current, total, name: report_progress("files", current, total, f"원본 파일 읽기·문서 변환 · {current}/{total} · {name}"),
             )
+            stage_durations["import_db"] = round(time.perf_counter() - import_started, 4)
             report.issues.extend(large_source_file_issue(item) for item in large_source_files)
+            changed_hospital_ids = set(report.changed_hospital_ids)
+            if settings.auto_collect_hospital_channels:
+                for hospital_id in report.source_hospital_ids:
+                    _state, state_changed = repository.ensure_hospital_investigation(
+                        hospital_id,
+                    )
+                    if state_changed:
+                        changed_hospital_ids.add(hospital_id)
+            first_dashboard_started = time.perf_counter()
             refresh_current_dashboard()
+            self._write_import_report(report, target_dir)
+            stage_durations["first_dashboard"] = round(time.perf_counter() - first_dashboard_started, 4)
+            if on_dashboard_ready is not None:
+                try:
+                    on_dashboard_ready(target_dir / "dashboard" / "index.html")
+                except Exception:
+                    logger.warning("대시보드 준비 콜백을 실행하지 못했습니다.", exc_info=True)
             if mock_mode or provider_id == "mock":
                 provider = self.provider_registry.create("mock")
             elif provider_id == "local-cli":
@@ -182,43 +211,68 @@ class ImportWorkflow:
             failure_details: list[dict[str, str]] = []
             skipped_reason = ""
             collection_cancelled = False
+            collection_started = time.perf_counter()
             if settings.auto_collect_hospital_channels:
                 discover = getattr(provider, "collect_public_materials", None)
                 if not callable(discover):
                     discover = getattr(provider, "discover_channels_and_posts", None)
-                supported = callable(discover) and (mock_mode or provider_id == "mock" or
-                             (provider_id == "local-cli" and model_id == "claude"))
+                supported = callable(discover) and (
+                    mock_mode or provider_id == "mock" or
+                    (provider_id == "local-cli" and model_id == "claude")
+                )
                 if not supported:
                     skipped_reason = "자동 수집은 local-cli claude에서만 지원됩니다."
                 else:
-                    new_hospitals = [hospital for hospital in repository.list_hospitals()
-                                     if hospital.hospital_id not in existing_ids]
+                    target_hospitals = [
+                        hospital
+                        for hospital_id in dict.fromkeys(report.source_hospital_ids)
+                        if (hospital := repository.get_hospital(hospital_id)) is not None
+                    ]
                     service = ChannelDiscoveryService(repository)
-                    for index, hospital in enumerate(new_hospitals, 1):
+                    for index, hospital in enumerate(target_hospitals, 1):
+                        state, state_changed = repository.ensure_hospital_investigation(hospital.hospital_id)
+                        if state_changed:
+                            changed_hospital_ids.add(hospital.hospital_id)
+                        if state.status == INVESTIGATION_COMPLETED:
+                            continue
                         if cancel_event is not None and cancel_event.is_set():
                             collection_cancelled = True
                             cancelled_stage = cancelled_stage or "channels"
                             break
-                        report_progress("channels", index, len(new_hospitals), f"신규 병원 채널·게시물 수집 · {index}/{len(new_hospitals)} · {hospital.hospital_name}")
+                        report_progress(
+                            "channels",
+                            index,
+                            len(target_hospitals),
+                            f"병원별 공개 자료 수집 · {index}/{len(target_hospitals)} · {hospital.hospital_name}",
+                        )
+                        repository.begin_hospital_investigation(hospital.hospital_id)
+                        changed_hospital_ids.add(hospital.hospital_id)
+                        refresh_current_dashboard()
                         try:
                             raw_response = discover(hospital)
+                            discovery_parsed = False
                             try:
                                 channels, posts, discarded = parse_discovery_response(raw_response)
+                                discovery_parsed = True
                             except ProviderRequestError:
                                 # A provider may return valid public materials while its legacy
                                 # channel/post envelope is incomplete; keep the material portion.
                                 channels, posts, discarded = [], [], 1
                             channel_discarded += discarded
                             checked_at = datetime.now(timezone.utc)
+                            materials_parsed = False
                             try:
                                 public_materials, restrictions, material_discarded = parse_public_material_response(
                                     raw_response,
                                     hospital.hospital_id,
                                     checked_at=checked_at,
                                 )
+                                materials_parsed = True
                             except ProviderRequestError:
                                 # Legacy channel-only providers still yield their posts below.
                                 public_materials, restrictions, material_discarded = [], (), 1
+                            if not discovery_parsed and not materials_parsed:
+                                raise ProviderRequestError("공개 자료 수집 응답을 해석하지 못했습니다.")
                             public_materials_discarded += material_discarded
                             for restriction in restrictions:
                                 repository.save_public_collection_status(
@@ -283,18 +337,30 @@ class ImportWorkflow:
                                         analysis_error=str(exc)[:300] or "영상 분석에 실패했습니다.",
                                     ))
                                     video_analysis_failures += 1
-                        except (ProviderRequestError, TimeoutError, OSError) as exc:
+                            repository.complete_hospital_investigation(hospital.hospital_id)
+                            changed_hospital_ids.add(hospital.hospital_id)
+                        except (ProviderRequestError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
                             channel_failures += 1
                             failure_details.append({"hospital_id": hospital.hospital_id,
                                                     "reason": type(exc).__name__})
+                            reason = sanitize_provider_error_message(str(exc))[:300]
                             repository.save_public_collection_status(
                                 hospital.hospital_id,
                                 "공개 자료",
                                 COLLECTION_FAILED,
-                                str(exc)[:300],
+                                reason,
                                 datetime.now(timezone.utc),
                             )
-                refresh_current_dashboard()
+                            if cancel_event is not None and cancel_event.is_set():
+                                collection_cancelled = True
+                                cancelled_stage = cancelled_stage or "channels"
+                                repository.cancel_hospital_investigation(hospital.hospital_id)
+                            else:
+                                repository.fail_hospital_investigation(hospital.hospital_id, reason)
+                            changed_hospital_ids.add(hospital.hospital_id)
+                        finally:
+                            refresh_current_dashboard()
+            stage_durations["ai_collection"] = round(time.perf_counter() - collection_started, 4)
 
             classified_count = 0
             needs_review_count = sum(
@@ -317,7 +383,12 @@ class ImportWorkflow:
                     cancelled_stage = cancelled_stage or "summaries"
                     break
                 if script.script_text and not script.summary:
-                    repository.upsert_script(replace(script, summary=provider.summarize_script(script.script_text)))
+                    summary = provider.summarize_script(script.script_text)
+                    repository.upsert_script(replace(script, summary=summary))
+                    for hospital in repository.list_hospitals():
+                        if any(item.url == script.content_url for item in repository.list_contents(hospital.hospital_id)):
+                            changed_hospital_ids.add(hospital.hospital_id)
+                            break
 
             output_hospitals = repository.list_hospitals()
             mock_provider = MockProvider()
@@ -339,15 +410,35 @@ class ImportWorkflow:
 
                     return call
 
-            outputs = generate_outputs(
-                repository,
-                target_dir,
-                CancellationAwareProvider(),
-                import_report=report,
-                on_progress=lambda current, total, name: report_progress("outputs", current, total, f"위키·대시보드·엑셀 생성 · {current}/{total} · {name}"),
-                should_persist_summaries=lambda: cancel_event is None or not cancel_event.is_set(),
+            for hospital in output_hospitals:
+                if not (target_dir / "wiki" / f"{hospital.hospital_id}.md").is_file():
+                    changed_hospital_ids.add(hospital.hospital_id)
+            dashboard_path = target_dir / "dashboard" / "index.html"
+            excel_path = target_dir / "exports" / "marketing.xlsx"
+            refresh_shared = bool(changed_hospital_ids) or not dashboard_path.is_file() or not excel_path.is_file()
+            output_started = time.perf_counter()
+            if changed_hospital_ids or refresh_shared:
+                outputs = generate_outputs(
+                    repository,
+                    target_dir,
+                    CancellationAwareProvider(),
+                    import_report=report,
+                    on_progress=lambda current, total, name: report_progress("outputs", current, total, f"변경된 위키·대시보드·엑셀 생성 · {current}/{total} · {name}"),
+                    should_persist_summaries=lambda: cancel_event is None or not cancel_event.is_set(),
+                    reuse_summaries=True,
+                    hospital_ids=sorted(changed_hospital_ids),
+                    refresh_shared=refresh_shared,
+                    refresh_summary_ids=report.hospital_fields_changed_ids,
+                )
+            else:
+                outputs = OutputManifest([], dashboard_path, excel_path)
+            stage_durations["output_refresh"] = round(time.perf_counter() - output_started, 4)
+            report_progress(
+                "outputs",
+                max(len(output_hospitals), 1),
+                max(len(output_hospitals), 1),
+                "변경된 산출물 생성 완료" if changed_hospital_ids or refresh_shared else "변경된 산출물이 없어 기존 파일을 유지합니다.",
             )
-            report_progress("outputs", max(len(output_hospitals), 1), max(len(output_hospitals), 1), "위키·대시보드·엑셀 생성 완료")
             result = WorkflowResult(
                 report=report,
                 outputs=outputs,
@@ -367,7 +458,9 @@ class ImportWorkflow:
                 video_analyses_completed=video_analyses_completed,
                 video_analyses_partial=video_analyses_partial,
                 video_analysis_failures=video_analysis_failures,
+                stage_durations=stage_durations,
             )
+            logger.info("일괄 조사 단계 소요 시간(초): %s", stage_durations)
             self._write_import_report(report, target_dir, result)
             return result
         finally:
@@ -389,8 +482,13 @@ class ImportWorkflow:
             "unchanged_count": report.unchanged_count,
             "inserted_hospital_ids": report.inserted_hospital_ids,
             "updated_hospital_ids": report.updated_hospital_ids,
+            "changed_hospital_ids": report.changed_hospital_ids,
+            "hospital_fields_changed_ids": report.hospital_fields_changed_ids,
+            "source_hospital_ids": report.source_hospital_ids,
             "missing_hospital_ids": report.missing_hospital_ids,
             "issues": [asdict(issue) for issue in report.issues],
+            "stage_durations": result.stage_durations if result else {},
+            "timings": result.stage_durations if result else {},
             "channel_collection": ({
                 "channels_collected": result.channels_collected,
                 "posts_collected": result.posts_collected,

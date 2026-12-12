@@ -1,4 +1,5 @@
 import os
+import time
 from dataclasses import replace
 
 from threading import Event
@@ -149,6 +150,40 @@ def test_main_window_persists_paths_runs_workflow_and_shows_counts(tmp_path):
     assert "신규 2" in window.status_label.text()
     assert window.open_dashboard_button.isEnabled()
     assert not hasattr(window, "export_dashboard_button")
+
+
+def test_main_window_enables_dashboard_while_workflow_is_still_running(tmp_path):
+    _app()
+    dashboard = tmp_path / "target" / "dashboard" / "index.html"
+
+    class SlowWorkflow(FakeWorkflow):
+        def run(self, source_dir, target_dir, *, on_dashboard_ready=None, **kwargs):
+            result = super().run(source_dir, target_dir, **kwargs)
+            if on_dashboard_ready is not None:
+                on_dashboard_ready(self.dashboard_path)
+            time.sleep(0.15)
+            return result
+
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    window = MainWindow(
+        SettingsStore(tmp_path / "settings.json"),
+        SlowWorkflow(dashboard),
+    )
+    window.source_path_edit.setText(str(source))
+    window.target_path_edit.setText(str(target))
+
+    window.run_button.click()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and not window.open_dashboard_button.isEnabled():
+        _app().processEvents()
+        time.sleep(0.01)
+
+    assert window.open_dashboard_button.isEnabled()
+    assert window.dashboard_path == dashboard
+    assert window._import_thread is not None and window._import_thread.isRunning()
+    _wait_for_import(window)
+    window.close()
 
 
 def test_main_window_no_longer_shows_channel_candidate_button(tmp_path):

@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -509,6 +510,168 @@ def test_workflow_progress_uses_monotonic_percentages_and_four_ordered_stages(tm
     assert percentages == sorted(percentages)
     assert percentages[-1] == 100
     assert stages == sorted(stages, key=("files", "channels", "classification", "outputs").index)
+
+
+def test_dashboard_ready_callback_exposes_waiting_hospitals_before_collection(tmp_path):
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+
+    fixtures = tmp_path / "fixtures"
+    build_fixtures(fixtures)
+    target = tmp_path / "target"
+    ready = []
+    calls = []
+
+    class SlowProvider(MockProvider):
+        def discover_channels_and_posts(self, hospital):
+            calls.append(hospital.hospital_id)
+            time.sleep(0.03)
+            return super().discover_channels_and_posts(hospital)
+
+    provider = SlowProvider()
+    registry = ProviderRegistry({"mock": lambda **_: provider})
+
+    def dashboard_ready(path):
+        ready.append(path)
+        data = json.loads((path.parent / "data.js").read_text(encoding="utf-8").split("=", 1)[1].strip().removesuffix(";"))
+        assert {item["hospital_id"] for item in data["hospitals"]} == {"MOCK-001", "MOCK-002", "MOCK-003"}
+        assert {item["investigation_status"] for item in data["hospitals"]} == {"pending"}
+        assert not calls
+
+    result = ImportWorkflow(
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+        provider_registry=registry,
+    ).run(
+        fixtures / "initial",
+        target,
+        mock_mode=True,
+        on_dashboard_ready=dashboard_ready,
+    )
+
+    assert ready == [target / "dashboard" / "index.html"]
+    assert len(calls) == 3
+    assert result.stage_durations.keys() >= {"import_db", "first_dashboard", "ai_collection", "output_refresh"}
+
+
+def test_same_source_retries_only_failed_investigations_and_preserves_results(tmp_path):
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+    from hospital_marketing.providers import ProviderRequestError
+    from hospital_marketing.repository import Repository
+
+    fixtures = tmp_path / "fixtures"
+    build_fixtures(fixtures)
+    target = tmp_path / "target"
+    failing = {"MOCK-001"}
+    calls = []
+
+    class RetryProvider(MockProvider):
+        def discover_channels_and_posts(self, hospital):
+            calls.append(hospital.hospital_id)
+            if hospital.hospital_id in failing:
+                failing.remove(hospital.hospital_id)
+                raise ProviderRequestError("일시적인 조사 실패")
+            return super().discover_channels_and_posts(hospital)
+
+    provider = RetryProvider()
+    registry = ProviderRegistry({"mock": lambda **_: provider})
+    workflow = ImportWorkflow(
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+        provider_registry=registry,
+    )
+
+    first = workflow.run(fixtures / "initial", target, mock_mode=True)
+    assert first.channel_failures == 1
+    assert calls == ["MOCK-001", "MOCK-002", "MOCK-003"]
+
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    first_states = {item.hospital_id: item.status for item in saved.list_hospital_investigations()}
+    assert first_states["MOCK-001"] == "failed"
+    assert first_states["MOCK-002"] == "completed"
+    assert saved.list_public_materials("MOCK-002")
+    saved.close()
+
+    second = workflow.run(fixtures / "initial", target, mock_mode=True)
+    assert second.channel_failures == 0
+    assert calls == ["MOCK-001", "MOCK-002", "MOCK-003", "MOCK-001"]
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    assert {item.status for item in saved.list_hospital_investigations()} == {"completed"}
+    assert len(saved.list_public_materials("MOCK-002")) == 3
+    saved.close()
+
+
+def test_unchanged_batch_keeps_wiki_mtimes_and_missing_wiki_is_recovered(tmp_path):
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+
+    fixtures = tmp_path / "fixtures"
+    build_fixtures(fixtures)
+    target = tmp_path / "target"
+    calls = []
+
+    class CountingProvider(MockProvider):
+        def collect_public_materials(self, hospital):
+            calls.append(hospital.hospital_id)
+            return super().collect_public_materials(hospital)
+
+    provider = CountingProvider()
+    workflow = ImportWorkflow(
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+        provider_registry=ProviderRegistry({"mock": lambda **_: provider}),
+    )
+    workflow.run(fixtures / "initial", target, mock_mode=True)
+    wiki_paths = {path.name: path.stat().st_mtime_ns for path in (target / "wiki").glob("MOCK-*.md")}
+    calls.clear()
+    time.sleep(0.02)
+
+    unchanged = workflow.run(fixtures / "initial", target, mock_mode=True)
+
+    assert calls == []
+    assert unchanged.outputs.markdown_files == []
+    assert {path.name: path.stat().st_mtime_ns for path in (target / "wiki").glob("MOCK-*.md")} == wiki_paths
+
+    missing = target / "wiki" / "MOCK-002.md"
+    missing.unlink()
+    time.sleep(0.02)
+    recovered = workflow.run(fixtures / "initial", target, mock_mode=True)
+    assert recovered.outputs.markdown_files == [missing]
+    assert missing.is_file()
+    assert calls == []
+
+
+def test_changed_hospital_refreshes_only_its_wiki_and_shared_outputs(tmp_path):
+    from openpyxl import load_workbook
+
+    fixtures = tmp_path / "fixtures"
+    build_fixtures(fixtures)
+    target = tmp_path / "target"
+    workflow = ImportWorkflow(settings_store=SettingsStore(tmp_path / "settings.json"))
+    workflow.run(fixtures / "initial", target, mock_mode=True)
+    before_wiki = {
+        path.name: path.stat().st_mtime_ns
+        for path in (target / "wiki").glob("MOCK-*.md")
+    }
+    workbook = load_workbook(fixtures / "initial" / "initial_hospitals.xlsx")
+    workbook["Hospitals"]["C2"] = "변경 권역"
+    workbook.save(fixtures / "initial" / "initial_hospitals.xlsx")
+    time.sleep(0.02)
+
+    result = workflow.run(fixtures / "initial", target, mock_mode=True)
+
+    assert [path.name for path in result.outputs.markdown_files] == ["MOCK-001.md"]
+    after_wiki = {
+        path.name: path.stat().st_mtime_ns
+        for path in (target / "wiki").glob("MOCK-*.md")
+    }
+    assert after_wiki["MOCK-001.md"] > before_wiki["MOCK-001.md"]
+    assert after_wiki["MOCK-002.md"] == before_wiki["MOCK-002.md"]
+    assert after_wiki["MOCK-003.md"] == before_wiki["MOCK-003.md"]
+    assert "변경 권역" in (target / "dashboard" / "data.js").read_text(encoding="utf-8")
+    workbook = load_workbook(result.outputs.excel, read_only=True, data_only=True)
+    rows = list(workbook["Hospitals"].iter_rows(values_only=True))
+    assert rows[1][2] == "변경 권역"
 
 
 def test_import_folder_reports_each_file_progress(tmp_path):

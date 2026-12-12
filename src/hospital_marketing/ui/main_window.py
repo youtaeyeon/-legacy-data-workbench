@@ -46,6 +46,7 @@ PATH_GUIDE_BUTTON_RIGHT_MARGIN = 14
 class _ImportWorker(QtCore.QObject):
     finished = QtCore.Signal(object, object)
     progress = QtCore.Signal(object)
+    dashboard_ready = QtCore.Signal(object)
 
     def __init__(self, workflow: ImportWorkflow, source_dir: Path, target_dir: Path, settings: AppSettings, cancel_event: Event):
         super().__init__()
@@ -61,6 +62,8 @@ class _ImportWorker(QtCore.QObject):
             workflow_options = {}
             if "on_progress" in inspect.signature(self.workflow.run).parameters:
                 workflow_options["on_progress"] = self.progress.emit
+            if "on_dashboard_ready" in inspect.signature(self.workflow.run).parameters:
+                workflow_options["on_dashboard_ready"] = self.dashboard_ready.emit
             if "cancel_event" in inspect.signature(self.workflow.run).parameters:
                 workflow_options["cancel_event"] = self.cancel_event
             result = self.workflow.run(
@@ -465,10 +468,28 @@ class MainWindow(QtWidgets.QMainWindow):
         self._import_thread.started.connect(self._import_worker.run)
         self._import_worker.finished.connect(self._on_import_finished)
         self._import_worker.progress.connect(self._on_import_progress)
+        self._import_worker.dashboard_ready.connect(self._on_dashboard_ready)
         self._import_worker.finished.connect(self._import_thread.quit)
         self._import_worker.finished.connect(self._import_worker.deleteLater)
         self._import_thread.finished.connect(self._cleanup_import_thread)
         self._import_thread.start()
+
+    @QtCore.Slot(object)
+    def _on_dashboard_ready(self, path) -> None:
+        context = self._import_context
+        if context is None:
+            return
+        _settings, target_dir, _large_source_files = context
+        dashboard_path = Path(path)
+        expected = target_dir / "dashboard" / "index.html"
+        try:
+            if dashboard_path.resolve() != expected.resolve():
+                return
+        except OSError:
+            if dashboard_path != expected:
+                return
+        self._set_dashboard_path(dashboard_path, target_dir=target_dir)
+        self.status_label.setText("대시보드 준비 완료 · 병원별 AI 조사는 백그라운드에서 계속됩니다.")
 
     @QtCore.Slot(object, object)
     def _on_import_finished(self, result, error) -> None:

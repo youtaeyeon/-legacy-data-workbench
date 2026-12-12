@@ -32,6 +32,9 @@ def generate_outputs(
     on_progress: Callable[[int, int, str], None] | None = None,
     reuse_summaries: bool = False,
     should_persist_summaries: Callable[[], bool] | None = None,
+    hospital_ids: Sequence[str] | None = None,
+    refresh_shared: bool = True,
+    refresh_summary_ids: Sequence[str] | None = None,
 ) -> OutputManifest:
     # Kept as an ignored compatibility argument for callers from older releases.
     del registered_products
@@ -40,16 +43,24 @@ def generate_outputs(
     wiki_dir.mkdir(parents=True, exist_ok=True)
     provider = provider or MockProvider()
     markdown_files: list[Path] = []
-    script_entries = generate_scripts(repository, target_dir)
+    selected_ids = None if hospital_ids is None else set(hospital_ids)
+    refresh_ids = set(refresh_summary_ids or ())
+    script_entries = generate_scripts(repository, target_dir, selected_ids) if selected_ids is None or selected_ids else []
     scripts_by_hospital: dict[str, list[dict]] = {}
     for entry in script_entries:
         scripts_by_hospital.setdefault(entry["hospital_id"], []).append(entry)
     hospitals = repository.list_hospitals()
+    if selected_ids is not None:
+        hospitals = [hospital for hospital in hospitals if hospital.hospital_id in selected_ids]
     for index, hospital in enumerate(hospitals, 1):
         if on_progress:
             on_progress(index, len(hospitals), hospital.hospital_name)
         path = wiki_dir / f"{hospital.hospital_id}.md"
-        summary = repository.get_hospital_summary(hospital.hospital_id) if reuse_summaries else None
+        summary = (
+            repository.get_hospital_summary(hospital.hospital_id)
+            if reuse_summaries and hospital.hospital_id not in refresh_ids
+            else None
+        )
         if reuse_summaries and summary is None and path.is_file():
             existing_lines = path.read_text(encoding="utf-8").splitlines()
             summary_line = next((line for line in existing_lines[2:] if line.startswith("> ")), None)
@@ -74,10 +85,13 @@ def generate_outputs(
         )
         path.write_text(content, encoding="utf-8")
         markdown_files.append(path)
-    dashboard = render_dashboard(
-        repository,
-        target_dir / "dashboard" / "index.html",
-        import_report=import_report,
-    )
-    excel = export_marketing_excel(repository, target_dir / "exports" / "marketing.xlsx")
+    dashboard = target_dir / "dashboard" / "index.html"
+    excel = target_dir / "exports" / "marketing.xlsx"
+    if refresh_shared:
+        dashboard = render_dashboard(
+            repository,
+            dashboard,
+            import_report=import_report,
+        )
+        excel = export_marketing_excel(repository, excel)
     return OutputManifest(markdown_files, dashboard, excel)

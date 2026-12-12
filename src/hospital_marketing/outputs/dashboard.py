@@ -111,6 +111,7 @@ def _record(repository: Repository, hospital: Hospital, scripts: dict[str, Conte
     contents = repository.list_contents(hospital.hospital_id)
     public_materials = repository.list_public_materials(hospital.hospital_id)
     collection_statuses = repository.list_public_collection_status(hospital.hospital_id)
+    investigation = repository.get_hospital_investigation(hospital.hospital_id)
     review = repository.get_hospital_review(hospital.hospital_id)
     scripts_for_hospital = [scripts[item.url] for item in contents if item.url in scripts]
     return {
@@ -124,6 +125,10 @@ def _record(repository: Repository, hospital: Hospital, scripts: dict[str, Conte
         "planning_memo": review.planning_memo,
         "review_status": review.review_status,
         "excluded_channels": list(review.excluded_channels),
+        "investigation_status": investigation.status if investigation is not None else "not_requested",
+        "investigation_attempts": investigation.attempt_count if investigation is not None else 0,
+        "investigation_error": investigation.error if investigation is not None else "",
+        "investigation_updated_at": _temporal(investigation.updated_at) if investigation is not None else "",
         "products": sorted({item.product_name for item in deliveries}),
         "deliveries": [
             {"product_name": item.product_name, "delivery_date": item.delivery_date.isoformat() if item.delivery_date else "", "quantity": item.quantity}
@@ -328,6 +333,28 @@ const openHospital=(h,source)=>transitionTo(()=>{setViewNow('hospitals');showDet
         "for(const h of matches){const row=el('div','item');row.append(el('b','',h.hospital_name),el('div','sub',v==='channels'?`${activeChannels(h).length} 채널`:v==='collected'?`${h.contents.length} 콘텐츠`:v==='analysis'?(h.briefing||'분석 요약 없음'):'스크립트 자료'));row.addEventListener('click',()=>showDetail(h));panel.append(row)}}",
         "if(!matches.length)panel.append(el('div','empty',data.length?'표시할 항목이 없습니다.':'저장된 병원 조사 데이터가 없습니다.'));for(const h of matches){const row=el('div','item');row.append(el('b','',h.hospital_name),el('div','sub',v==='channels'?`${activeChannels(h).length} 채널`:v==='collected'?`${h.contents.length} 콘텐츠`:v==='analysis'?(h.briefing||'분석 요약 없음'):'스크립트 자료'));row.addEventListener('click',()=>showDetail(h));panel.append(row)}}",
     )
+    template = template.replace(
+        "allChannels=h=>[...h.channels,...h.channel_candidates.map(c=>({...c,status:'확인 필요'}))],safeLink=",
+        "allChannels=h=>[...h.channels,...h.channel_candidates.map(c=>({...c,status:'확인 필요'}))],investigationStatusLabel=s=>({not_requested:'조사 미실행',pending:'조사 대기',collecting:'수집 중',completed:'조사 완료',failed:'조사 실패',cancelled:'조사 중단'}[s]||'조사 대기'),safeLink=",
+    )
+    template = template.replace(
+        "el('span','tag',h.hospital_id));const fields=",
+        "el('span','tag',h.hospital_id),el('span','tag orange',investigationStatusLabel(h.investigation_status)));const fields=",
+    )
+    template = template.replace(
+        "const needs=h.pending_channels.length;$(\'timeline\').replaceChildren(el(\'div\',\'rail-state\',`채널 확인 필요 · ${needs}개`),",
+        "const needs=h.pending_channels.length;$(\'timeline\').replaceChildren(el(\'div\',\'rail-state\',`조사 상태 · ${investigationStatusLabel(h.investigation_status)}`),el(\'div\',\'rail-state\',`채널 확인 필요 · ${needs}개`),",
+    )
+    template = template.replace(
+        "for(const label of ['병원명','지역','거래 상태','채널 수','콘텐츠 수'])",
+        "for(const label of ['병원명','지역','거래 상태','채널 수','콘텐츠 수','조사 상태'])",
+    )
+    template = template.replace(
+        "el('span','',String(allChannels(h).length)),el('span','',String(h.contents.length)))",
+        "el('span','',String(allChannels(h).length)),el('span','',String(h.contents.length)),el('span','tag orange',investigationStatusLabel(h.investigation_status)))",
+    )
+    template = template.replace(".7fr .7fr}#hospital-management .hospital-head", ".7fr .7fr .9fr}#hospital-management .hospital-head")
+    template = template.replace(".7fr .7fr;font-size:12px", ".7fr .7fr .9fr;font-size:12px")
     template = template.replace("</body>", live_refresh + "</body>")
     return template.replace("__APP_VERSION__", APP_VERSION)
 
@@ -341,6 +368,9 @@ def _last_import_report(target_dir: Path) -> ImportReport | None:
             unchanged_count=data["unchanged_count"],
             inserted_hospital_ids=data["inserted_hospital_ids"],
             updated_hospital_ids=data["updated_hospital_ids"],
+            changed_hospital_ids=data.get("changed_hospital_ids", []),
+            hospital_fields_changed_ids=data.get("hospital_fields_changed_ids", []),
+            source_hospital_ids=data.get("source_hospital_ids", []),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -377,17 +407,28 @@ def _write_dashboard_files(
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     data_path = output_path.with_name("data.js")
-    data_temp = None
+    data_content = f"window.__DASHBOARD_DATA__ = {payload};"
     try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=output_path.parent, prefix="data.", suffix=".tmp", delete=False) as handle:
-            data_temp = Path(handle.name)
-            handle.write(f"window.__DASHBOARD_DATA__ = {payload};")
-        os.replace(data_temp, data_path)
-    finally:
-        if data_temp is not None and data_temp.exists():
-            data_temp.unlink()
+        current_data = data_path.read_text(encoding="utf-8") if data_path.is_file() else None
+    except (OSError, UnicodeError):
+        current_data = None
+    if current_data != data_content:
+        data_temp = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=output_path.parent, prefix="data.", suffix=".tmp", delete=False) as handle:
+                data_temp = Path(handle.name)
+                handle.write(data_content)
+            os.replace(data_temp, data_path)
+        finally:
+            if data_temp is not None and data_temp.exists():
+                data_temp.unlink()
     html = _dashboard_html(payload)
-    output_path.write_text(html, encoding="utf-8")
+    try:
+        current_html = output_path.read_text(encoding="utf-8") if output_path.is_file() else None
+    except (OSError, UnicodeError):
+        current_html = None
+    if current_html != html:
+        output_path.write_text(html, encoding="utf-8")
     return output_path
 
 
