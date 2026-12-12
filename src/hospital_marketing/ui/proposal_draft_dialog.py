@@ -220,7 +220,7 @@ class ProposalDraftDialog(QtWidgets.QDialog):
             widget.setEnabled(has_hospitals)
         if not has_hospitals:
             self.status_label.setText(
-                "등록된 병원이 없습니다. 먼저 원본 파일을 가져오거나 '공식 홈페이지·SNS 탐색'에서 병원을 등록해 주세요."
+                "등록된 병원이 없습니다. 먼저 원본 Excel·CSV 파일을 가져와 병원 정보를 추가해 주세요."
             )
             return
         self._on_hospital_changed(0)
