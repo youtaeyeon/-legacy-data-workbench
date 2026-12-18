@@ -111,6 +111,7 @@ def _record(repository: Repository, hospital: Hospital, scripts: dict[str, Conte
     contents = repository.list_contents(hospital.hospital_id)
     public_materials = repository.list_public_materials(hospital.hospital_id)
     collection_statuses = repository.list_public_collection_status(hospital.hospital_id)
+    investigation = repository.get_hospital_investigation(hospital.hospital_id)
     review = repository.get_hospital_review(hospital.hospital_id)
     scripts_for_hospital = [scripts[item.url] for item in contents if item.url in scripts]
     return {
@@ -124,6 +125,10 @@ def _record(repository: Repository, hospital: Hospital, scripts: dict[str, Conte
         "planning_memo": review.planning_memo,
         "review_status": review.review_status,
         "excluded_channels": list(review.excluded_channels),
+        "investigation_status": investigation.status if investigation is not None else "not_requested",
+        "investigation_attempts": investigation.attempt_count if investigation is not None else 0,
+        "investigation_error": investigation.error if investigation is not None else "",
+        "investigation_updated_at": _temporal(investigation.updated_at) if investigation is not None else "",
         "products": sorted({item.product_name for item in deliveries}),
         "deliveries": [
             {"product_name": item.product_name, "delivery_date": item.delivery_date.isoformat() if item.delivery_date else "", "quantity": item.quantity}
@@ -172,7 +177,7 @@ def _dashboard_html(payload: str) -> str:
 <meta name="generator" content="hospital-marketing __APP_VERSION__"><title>병원 마케팅 대시보드</title><style>
 :root{--blue:#7899f5;--green:#78b96d;--orange:#e5a43d;--ink:#34354b;--muted:#77788b;--line:#e8e7ef;--glass:#ffffffc9}
 *{box-sizing:border-box}body{margin:0;color:var(--ink);font:15px/1.55 "Noto Sans KR","Malgun Gothic",sans-serif;background:linear-gradient(135deg,#e9e7fb,#f4f0f8 55%,#e8eff7);min-height:100vh}
-.side{position:fixed;inset:0 auto 0 0;width:218px;padding:24px 14px;background:#ffffff99;backdrop-filter:blur(18px);border-right:1px solid #fff;z-index:2}.brand{font-size:18px;font-weight:800;line-height:1.35;word-break:keep-all;padding:8px 10px 24px}.side-link{display:block;width:100%;text-align:left;border:0;background:transparent;color:var(--ink);padding:11px 13px;border-radius:12px;margin:4px 0;font:inherit;cursor:pointer}.side-link:hover,.side-link.on{background:#7899f522;color:#466bd0}.shell{margin-left:218px;padding:25px;max-width:1600px}.crumb{color:var(--muted);font-size:13px;margin:0 0 14px}.layout{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:20px}.glass{background:var(--glass);backdrop-filter:blur(18px);border:1px solid #ffffffd9;border-radius:19px;box-shadow:0 10px 35px #4c4b6c12;padding:20px;margin-bottom:16px}h1{font-size:29px;margin:0}h2{font-size:19px;margin:0 0 14px}h3{font-size:16px;margin:18px 0 9px}.sub{color:var(--muted)}.topline{display:flex;justify-content:space-between;gap:16px;align-items:center;margin-bottom:18px}.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.kpi{background:#fff9;border-radius:15px;padding:15px}.kpi b{display:block;font-size:25px}.tag{display:inline-block;padding:3px 10px;border-radius:20px;background:#7899f522;color:#466bd0;font-size:12px;margin:2px}.tag.green{background:#78b96d24;color:#43873a}.tag.orange{background:#e5a43d25;color:#a66d13}.tools{display:flex;gap:9px;flex-wrap:wrap;margin:12px 0}.tools input,.tools select{border:1px solid var(--line);border-radius:10px;background:#fff;padding:10px;font:inherit}.tools input{flex:1;min-width:180px}.hospital-list{display:grid;gap:9px}.hospital-row{border:1px solid var(--line);border-radius:13px;padding:13px;background:#fff9;display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer}.hospital-row:hover{border-color:var(--blue)}.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.info-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.info{background:#fff9;padding:12px;border-radius:12px;overflow-wrap:anywhere}.info small{display:block;color:var(--muted)}.tabs{display:flex;gap:6px;overflow:auto;border-bottom:1px solid var(--line);margin:14px 0}.tab{white-space:nowrap;border:0;background:none;padding:10px 12px;color:var(--muted);font:inherit;cursor:pointer}.tab.on{color:#466bd0;border-bottom:2px solid var(--blue)}.channel{padding:12px;border:1px solid var(--line);border-radius:13px;background:#fff9}.channel a,.item a{color:#466bd0;overflow-wrap:anywhere}.item{padding:12px 2px;border-bottom:1px solid var(--line)}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600}.rail-state{padding:10px 0;border-bottom:1px solid var(--line)}.empty{color:var(--muted);padding:18px;text-align:center}.empty-state{margin-top:16px;padding:24px;border:1px dashed var(--line);border-radius:16px;background:#fff9;text-align:center}.empty-state h2{margin:0 0 8px;font-size:18px}.empty-state p{margin:0;color:var(--muted)}.gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.gallery-item{border:1px solid var(--line);border-radius:14px;padding:14px;background:#fff9}.btn{border:0;background:var(--blue);color:white;border-radius:10px;padding:9px 14px;cursor:pointer}.script-modal{position:fixed;inset:0;background:#0007;backdrop-filter:blur(5px);display:grid;place-items:center;padding:20px;z-index:4;opacity:1;transition:opacity .2s ease}.script-dialog{background:white;border-radius:18px;padding:24px;max-width:700px;width:100%;max-height:85vh;overflow:auto;transform:scale(1);transition:transform .2s ease}.script-modal.modal-opening{animation:modal-fade-in .2s ease both}.script-modal.modal-opening .script-dialog{animation:dialog-pop-in .2s ease both}.script-modal.modal-closing{opacity:0}.script-modal.modal-closing .script-dialog{transform:scale(.96)}.tab-underline{position:absolute;bottom:-1px;left:0;height:2px;width:0;background:var(--blue);transform:translateX(0);transition:transform .22s ease,width .22s ease;pointer-events:none}.tabs{position:relative}.tab{border-bottom:2px solid transparent}.hospital-row,.channel,.gallery-item,.btn{transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}.hospital-row:hover,.channel:hover,.gallery-item:hover,.btn:hover{transform:translateY(-2px);box-shadow:0 8px 20px #34354b20}.hospital-row:active,.channel:active,.gallery-item:active,.btn:active{transform:translateY(0) scale(.985)}.hospital-row:not(.hospital-head),.gallery-item,.channel{animation:list-appear .28s ease both}.view-leave{animation:screen-leave .12s ease both}.view-enter{animation:screen-enter .24s ease both}.view-enter.view-reverse{animation-name:screen-enter-reverse}.tab-panel-enter{animation:tab-appear .18s ease both}.script-dialog[hidden],.script-modal[hidden],[hidden]{display:none!important}.script-body{white-space:pre-wrap}.copyright{font-size:13px;color:var(--muted)}
+.side{position:fixed;inset:0 auto 0 0;width:218px;padding:24px 14px;background:#ffffff99;backdrop-filter:blur(18px);border-right:1px solid #fff;z-index:2}.brand{font-size:18px;font-weight:800;line-height:1.35;word-break:keep-all;padding:8px 10px 24px}.side-link{display:block;width:100%;text-align:left;border:0;background:transparent;color:var(--ink);padding:11px 13px;border-radius:12px;margin:4px 0;font:inherit;cursor:pointer}.side-link:hover,.side-link.on{background:#7899f522;color:#466bd0}.shell{margin-left:218px;padding:25px;max-width:1600px}.crumb{color:var(--muted);font-size:13px;margin:0 0 14px}.layout{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:20px}.glass{background:var(--glass);backdrop-filter:blur(18px);border:1px solid #ffffffd9;border-radius:19px;box-shadow:0 10px 35px #4c4b6c12;padding:20px;margin-bottom:16px}h1{font-size:29px;margin:0}h2{font-size:19px;margin:0 0 14px}h3{font-size:16px;margin:18px 0 9px}.sub{color:var(--muted)}.topline{display:flex;justify-content:space-between;gap:16px;align-items:center;margin-bottom:18px}.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.kpi{background:#fff9;border-radius:15px;padding:15px}.kpi b{display:block;font-size:25px}.tag{display:inline-block;padding:3px 10px;border-radius:20px;background:#7899f522;color:#466bd0;font-size:12px;margin:2px}.tag.green{background:#78b96d24;color:#43873a}.tag.orange{background:#e5a43d25;color:#a66d13}.tag.red{background:#e35d5b25;color:#b42318}.tools{display:flex;gap:9px;flex-wrap:wrap;margin:12px 0}.tools input,.tools select{border:1px solid var(--line);border-radius:10px;background:#fff;padding:10px;font:inherit}.tools input{flex:1;min-width:180px}.hospital-list{display:grid;gap:9px}.hospital-row{border:1px solid var(--line);border-radius:13px;padding:13px;background:#fff9;display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer}.hospital-row:hover{border-color:var(--blue)}.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.info-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.info{background:#fff9;padding:12px;border-radius:12px;overflow-wrap:anywhere}.info small{display:block;color:var(--muted)}.tabs{display:flex;gap:6px;overflow:auto;border-bottom:1px solid var(--line);margin:14px 0}.tab{white-space:nowrap;border:0;background:none;padding:10px 12px;color:var(--muted);font:inherit;cursor:pointer}.tab.on{color:#466bd0;border-bottom:2px solid var(--blue)}.channel{padding:12px;border:1px solid var(--line);border-radius:13px;background:#fff9}.channel a,.item a{color:#466bd0;overflow-wrap:anywhere}.item{padding:12px 2px;border-bottom:1px solid var(--line)}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600}.rail-state{padding:10px 0;border-bottom:1px solid var(--line)}.empty{color:var(--muted);padding:18px;text-align:center}.empty-state{margin-top:16px;padding:24px;border:1px dashed var(--line);border-radius:16px;background:#fff9;text-align:center}.empty-state h2{margin:0 0 8px;font-size:18px}.empty-state p{margin:0;color:var(--muted)}.gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.gallery-item{border:1px solid var(--line);border-radius:14px;padding:14px;background:#fff9}.btn{border:0;background:var(--blue);color:white;border-radius:10px;padding:9px 14px;cursor:pointer}.script-modal{position:fixed;inset:0;background:#0007;backdrop-filter:blur(5px);display:grid;place-items:center;padding:20px;z-index:4;opacity:1;transition:opacity .2s ease}.script-dialog{background:white;border-radius:18px;padding:24px;max-width:700px;width:100%;max-height:85vh;overflow:auto;transform:scale(1);transition:transform .2s ease}.script-modal.modal-opening{animation:modal-fade-in .2s ease both}.script-modal.modal-opening .script-dialog{animation:dialog-pop-in .2s ease both}.script-modal.modal-closing{opacity:0}.script-modal.modal-closing .script-dialog{transform:scale(.96)}.tab-underline{position:absolute;bottom:-1px;left:0;height:2px;width:0;background:var(--blue);transform:translateX(0);transition:transform .22s ease,width .22s ease;pointer-events:none}.tabs{position:relative}.tab{border-bottom:2px solid transparent}.hospital-row,.channel,.gallery-item,.btn{transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}.hospital-row:hover,.channel:hover,.gallery-item:hover,.btn:hover{transform:translateY(-2px);box-shadow:0 8px 20px #34354b20}.hospital-row:active,.channel:active,.gallery-item:active,.btn:active{transform:translateY(0) scale(.985)}.hospital-row:not(.hospital-head),.gallery-item,.channel{animation:list-appear .28s ease both}.view-leave{animation:screen-leave .12s ease both}.view-enter{animation:screen-enter .24s ease both}.view-enter.view-reverse{animation-name:screen-enter-reverse}.tab-panel-enter{animation:tab-appear .18s ease both}.script-dialog[hidden],.script-modal[hidden],[hidden]{display:none!important}.script-body{white-space:pre-wrap}.copyright{font-size:13px;color:var(--muted)}
 ::view-transition-old(root){animation:screen-fade-out .15s ease both}::view-transition-new(root){animation:screen-enter .25s ease both}html.reverse-view-transition::view-transition-new(root){animation-name:screen-enter-reverse}::view-transition-old(hospital-shared),::view-transition-new(hospital-shared){animation-duration:.25s}@keyframes screen-fade-out{to{opacity:0}}@keyframes screen-leave{to{opacity:0;transform:translateY(-5px)}}@keyframes screen-enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}@keyframes screen-enter-reverse{from{opacity:0;transform:translateY(-10px)}to{opacity:1;transform:translateY(0)}}@keyframes dialog-pop-in{from{transform:scale(.96)}to{transform:scale(1)}}@keyframes tab-appear{from{opacity:0}to{opacity:1}}@keyframes list-appear{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}@keyframes modal-fade-in{from{opacity:0}to{opacity:1}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
 @media(max-width:1100px){.layout{grid-template-columns:1fr}.rail{order:2}}@media(max-width:700px){.side{display:none}.shell{margin:0;padding:14px}.info-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.kpis{grid-template-columns:1fr}.two,.gallery{grid-template-columns:1fr}h1{font-size:23px}}
 </style><style>#hospital-management .hospital-row:not(.hospital-head){display:grid;grid-template-columns:2fr 1fr 1fr .7fr .7fr}#hospital-management .hospital-head{font-weight:700;background:#7899f511;cursor:default}@media(max-width:800px){#hospital-management .hospital-row{grid-template-columns:1.5fr 1fr 1fr .7fr .7fr;font-size:12px;padding:9px}}</style></head><body>
@@ -328,6 +333,28 @@ const openHospital=(h,source)=>transitionTo(()=>{setViewNow('hospitals');showDet
         "for(const h of matches){const row=el('div','item');row.append(el('b','',h.hospital_name),el('div','sub',v==='channels'?`${activeChannels(h).length} 채널`:v==='collected'?`${h.contents.length} 콘텐츠`:v==='analysis'?(h.briefing||'분석 요약 없음'):'스크립트 자료'));row.addEventListener('click',()=>showDetail(h));panel.append(row)}}",
         "if(!matches.length)panel.append(el('div','empty',data.length?'표시할 항목이 없습니다.':'저장된 병원 조사 데이터가 없습니다.'));for(const h of matches){const row=el('div','item');row.append(el('b','',h.hospital_name),el('div','sub',v==='channels'?`${activeChannels(h).length} 채널`:v==='collected'?`${h.contents.length} 콘텐츠`:v==='analysis'?(h.briefing||'분석 요약 없음'):'스크립트 자료'));row.addEventListener('click',()=>showDetail(h));panel.append(row)}}",
     )
+    template = template.replace(
+        "allChannels=h=>[...h.channels,...h.channel_candidates.map(c=>({...c,status:'확인 필요'}))],safeLink=",
+        "allChannels=h=>[...h.channels,...h.channel_candidates.map(c=>({...c,status:'확인 필요'}))],investigationStatusLabel=s=>({not_requested:'조사 미실행',pending:'조사 대기',collecting:'수집 중',completed:'조사 완료',failed:'조사 실패',cancelled:'조사 중단'}[s]||'조사 대기'),investigationTagClass=s=>s==='completed'?'green':s==='failed'?'red':s==='not_requested'?'':'orange',safeLink=",
+    )
+    template = template.replace(
+        "el('span','tag',h.hospital_id),el('span','tag orange',reviewStatusLabel(reviewFor(h).review_status)));const fields=",
+        "el('span','tag',h.hospital_id),el('span','tag orange',reviewStatusLabel(reviewFor(h).review_status)),el('span',`tag ${investigationTagClass(h.investigation_status)}`.trim(),investigationStatusLabel(h.investigation_status)));const fields=",
+    )
+    template = template.replace(
+        "const needs=h.pending_channels.length;$('timeline').replaceChildren(el('div','rail-state',`채널 확인 필요 · ${needs}개`),",
+        "const needs=h.pending_channels.length;$('timeline').replaceChildren(el('div','rail-state',`조사 상태 · ${investigationStatusLabel(h.investigation_status)}${h.investigation_status==='failed'&&h.investigation_error?` (${h.investigation_error})`:''}`),el('div','rail-state',`채널 확인 필요 · ${needs}개`),",
+    )
+    template = template.replace(
+        "for(const label of ['병원명','지역','거래 상태','검토 상태','채널 수','콘텐츠 수'])",
+        "for(const label of ['병원명','지역','거래 상태','검토 상태','채널 수','콘텐츠 수','조사 상태'])",
+    )
+    template = template.replace(
+        "el('span','',String(activeChannels(h).length)),el('span','',String(h.contents.length)));row.addEventListener('click',()=>showDetail(h,row))",
+        "el('span','',String(activeChannels(h).length)),el('span','',String(h.contents.length)),el('span',`tag ${investigationTagClass(h.investigation_status)}`.trim(),investigationStatusLabel(h.investigation_status)));row.addEventListener('click',()=>showDetail(h,row))",
+    )
+    template = template.replace(".7fr .7fr}#hospital-management .hospital-head", ".7fr .7fr .9fr}#hospital-management .hospital-head")
+    template = template.replace("1.5fr 1fr 1fr .7fr .7fr;font-size:12px", "1.5fr 1fr 1fr 1fr .7fr .7fr .9fr;font-size:12px")
     template = template.replace("</body>", live_refresh + "</body>")
     return template.replace("__APP_VERSION__", APP_VERSION)
 
@@ -341,6 +368,9 @@ def _last_import_report(target_dir: Path) -> ImportReport | None:
             unchanged_count=data["unchanged_count"],
             inserted_hospital_ids=data["inserted_hospital_ids"],
             updated_hospital_ids=data["updated_hospital_ids"],
+            changed_hospital_ids=data.get("changed_hospital_ids", []),
+            hospital_fields_changed_ids=data.get("hospital_fields_changed_ids", []),
+            source_hospital_ids=data.get("source_hospital_ids", []),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -377,17 +407,36 @@ def _write_dashboard_files(
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     data_path = output_path.with_name("data.js")
-    data_temp = None
+    data_content = f"window.__DASHBOARD_DATA__ = {payload};"
     try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=output_path.parent, prefix="data.", suffix=".tmp", delete=False) as handle:
-            data_temp = Path(handle.name)
-            handle.write(f"window.__DASHBOARD_DATA__ = {payload};")
-        os.replace(data_temp, data_path)
-    finally:
-        if data_temp is not None and data_temp.exists():
-            data_temp.unlink()
+        current_data = data_path.read_text(encoding="utf-8") if data_path.is_file() else None
+    except (OSError, UnicodeError):
+        current_data = None
+    if current_data != data_content:
+        data_temp = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=output_path.parent, prefix="data.", suffix=".tmp", delete=False) as handle:
+                data_temp = Path(handle.name)
+                handle.write(data_content)
+            os.replace(data_temp, data_path)
+        finally:
+            if data_temp is not None and data_temp.exists():
+                data_temp.unlink()
     html = _dashboard_html(payload)
-    output_path.write_text(html, encoding="utf-8")
+    try:
+        current_html = output_path.read_text(encoding="utf-8") if output_path.is_file() else None
+    except (OSError, UnicodeError):
+        current_html = None
+    if current_html != html:
+        html_temp = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=output_path.parent, prefix="index.", suffix=".tmp", delete=False) as handle:
+                html_temp = Path(handle.name)
+                handle.write(html)
+            os.replace(html_temp, output_path)
+        finally:
+            if html_temp is not None and html_temp.exists():
+                html_temp.unlink()
     return output_path
 
 

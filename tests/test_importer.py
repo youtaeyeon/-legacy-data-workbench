@@ -48,6 +48,31 @@ def test_weekly_import_adds_updates_and_preserves_missing_existing_hospital(tmp_
     repository.close()
 
 
+def test_detail_upsert_changes_are_reported_by_hospital(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    workbook = Workbook()
+    hospitals = workbook.active
+    hospitals.title = "Hospitals"
+    hospitals.append(("hospital_id", "hospital_name"))
+    hospitals.append(("MOCK-DETAIL", "목업 상세 병원"))
+    deliveries = workbook.create_sheet("Deliveries")
+    deliveries.append(("hospital_id", "product_name", "quantity"))
+    deliveries.append(("MOCK-DETAIL", "목업 제품", 1))
+    workbook.save(source / "input.xlsx")
+    repository, service = _service(tmp_path)
+
+    first = service.import_folder(source)
+    deliveries["C2"] = 2
+    workbook.save(source / "input.xlsx")
+    second = service.import_folder(source)
+
+    assert first.changed_hospital_ids == ["MOCK-DETAIL"]
+    assert second.changed_hospital_ids == ["MOCK-DETAIL"]
+    assert second.hospital_fields_changed_ids == []
+    repository.close()
+
+
 def test_duplicate_ids_are_rejected_without_guessing_but_valid_rows_import(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

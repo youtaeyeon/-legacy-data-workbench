@@ -95,3 +95,23 @@ def test_transaction_rolls_back_hospital_write(tmp_path):
 
     assert repository.get_hospital("MOCK-001") is None
     repository.close()
+
+
+def test_investigation_state_migrates_legacy_evidence_and_tracks_retry_status(tmp_path):
+    repository = Repository(tmp_path / "app.db")
+    repository.initialize()
+    repository.upsert_hospital(_hospital("MOCK-DONE"))
+    repository.upsert_hospital(_hospital("MOCK-PENDING"))
+    repository.add_auto_channel(Channel("MOCK-DONE", "홈페이지", "기존 자동 채널", "https://example.test/done"))
+
+    done, created = repository.ensure_hospital_investigation("MOCK-DONE")
+    pending, pending_created = repository.ensure_hospital_investigation("MOCK-PENDING")
+    assert created and pending_created
+    assert done.status == "completed"
+    assert pending.status == "pending"
+
+    repository.begin_hospital_investigation("MOCK-PENDING")
+    failed = repository.fail_hospital_investigation("MOCK-PENDING", "일시적인 조사 실패")
+    assert failed.status == "failed"
+    assert failed.attempt_count == 1
+    repository.close()

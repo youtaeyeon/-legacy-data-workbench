@@ -23,6 +23,9 @@ class ImportReport:
     unchanged_count: int = 0
     inserted_hospital_ids: list[str] = field(default_factory=list)
     updated_hospital_ids: list[str] = field(default_factory=list)
+    changed_hospital_ids: list[str] = field(default_factory=list)
+    hospital_fields_changed_ids: list[str] = field(default_factory=list)
+    source_hospital_ids: list[str] = field(default_factory=list)
     missing_hospital_ids: list[str] = field(default_factory=list)
     issues: list[ImportIssue] = field(default_factory=list)
 

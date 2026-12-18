@@ -5,7 +5,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..ai.base import AIProvider
 from ..ai.mock import MockProvider
-from ..domain import Channel, ContentItem, EquipmentDelivery, Hospital, MarketingMaterial, PublicMaterial
+from ..domain import Channel, ContentItem, EquipmentDelivery, Hospital, HospitalInvestigation, MarketingMaterial, PublicMaterial
 from ..public_content import (
     requires_timestamp_evidence,
     verified_claims,
@@ -149,6 +149,17 @@ def _public_material_lines(material: PublicMaterial) -> list[str]:
     return lines
 
 
+def _investigation_status_label(status: str) -> str:
+    return {
+        "not_requested": "조사 미실행",
+        "pending": "조사 대기",
+        "collecting": "수집 중",
+        "completed": "조사 완료",
+        "failed": "조사 실패",
+        "cancelled": "조사 중단",
+    }.get(status, status or "조사 대기")
+
+
 def render_hospital_markdown(
     hospital: Hospital,
     deliveries: list[EquipmentDelivery],
@@ -162,10 +173,16 @@ def render_hospital_markdown(
     hospital_summary: str | None = None,
     public_materials: list[PublicMaterial] | None = None,
     collection_statuses: list[dict] | None = None,
+    investigation: HospitalInvestigation | None = None,
 ) -> str:
     provider = provider or MockProvider()
     summary = hospital_summary if hospital_summary is not None else provider.summarize_hospital(hospital)
     content_items = list(contents)
+    investigation_lines: list[str] = []
+    if investigation is not None:
+        investigation_lines.append(f"- 조사 상태: {_text(_investigation_status_label(investigation.status))}")
+        if investigation.status == "failed" and investigation.error:
+            investigation_lines.append(f"- 조사 오류: {_text(investigation.error)}")
     lines = [
         f"# {_text(hospital.hospital_name)}",
         "",
@@ -178,6 +195,7 @@ def render_hospital_markdown(
         *( [f"- 주소: {_text(hospital.address)}"] if hospital.address else [] ),
         f"- 계약일: {_text(hospital.contract_date)}",
         f"- 원본 업데이트: {_text(hospital.source_updated_at)}",
+        *investigation_lines,
         "",
         "## 납품 장비",
         "",
