@@ -45,7 +45,12 @@ def generate_outputs(
     markdown_files: list[Path] = []
     selected_ids = None if hospital_ids is None else set(hospital_ids)
     refresh_ids = set(refresh_summary_ids or ())
-    script_entries = generate_scripts(repository, target_dir, selected_ids) if selected_ids is None or selected_ids else []
+    has_missing_scripts_index = bool(repository.list_scripts()) and not (target_dir / "scripts" / "index.json").is_file()
+    script_entries = (
+        generate_scripts(repository, target_dir, selected_ids)
+        if selected_ids is None or selected_ids or has_missing_scripts_index
+        else []
+    )
     scripts_by_hospital: dict[str, list[dict]] = {}
     for entry in script_entries:
         scripts_by_hospital.setdefault(entry["hospital_id"], []).append(entry)
@@ -61,7 +66,7 @@ def generate_outputs(
             if reuse_summaries and hospital.hospital_id not in refresh_ids
             else None
         )
-        if reuse_summaries and summary is None and path.is_file():
+        if reuse_summaries and hospital.hospital_id not in refresh_ids and summary is None and path.is_file():
             existing_lines = path.read_text(encoding="utf-8").splitlines()
             summary_line = next((line for line in existing_lines[2:] if line.startswith("> ")), None)
             if summary_line is not None:
@@ -82,6 +87,7 @@ def generate_outputs(
             hospital_summary=summary,
             public_materials=repository.list_public_materials(hospital.hospital_id),
             collection_statuses=[dict(row) for row in repository.list_public_collection_status(hospital.hospital_id)],
+            investigation=repository.get_hospital_investigation(hospital.hospital_id),
         )
         path.write_text(content, encoding="utf-8")
         markdown_files.append(path)

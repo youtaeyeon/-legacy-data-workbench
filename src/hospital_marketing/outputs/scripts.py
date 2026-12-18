@@ -39,6 +39,30 @@ def _file_content(hospital: Hospital, content: ContentItem, script: ContentScrip
     return f"---\n{frontmatter}\n---\n\n## 스크립트\n\n{script.script_text or '스크립트 수집 전'}\n\n## 요약 · 콘텐츠 소재\n\n{script.summary}\n\n> {NOTICE}\n"
 
 
+def _script_relative_path(hospital_id: str, content: ContentItem) -> Path:
+    month = content.published_at.strftime("%Y-%m") if content.published_at else "undated"
+    day = content.published_at.strftime("%Y%m%d") if content.published_at else "undated"
+    digest = hashlib.sha1(content.url.encode("utf-8")).hexdigest()[:8]
+    return Path(_hospital_folder(hospital_id)) / month / f"{day}_{_slug(content.platform)}_{digest}.md"
+
+
+def missing_script_hospital_ids(repository: Repository, target_dir: Path) -> set[str]:
+    scripts_dir = Path(target_dir) / "scripts"
+    scripts_by_url = {script.content_url: script for script in repository.list_scripts()}
+    if not scripts_by_url:
+        return set()
+    missing: set[str] = set()
+    for hospital in repository.list_hospitals():
+        for content in repository.list_contents(hospital.hospital_id):
+            if content.url not in scripts_by_url:
+                continue
+            path = scripts_dir / _script_relative_path(hospital.hospital_id, content)
+            if not path.is_file():
+                missing.add(hospital.hospital_id)
+                break
+    return missing
+
+
 def generate_scripts(
     repository: Repository,
     target_dir: Path,
@@ -55,12 +79,9 @@ def generate_scripts(
             script = scripts_by_url.get(content.url)
             if script is None:
                 continue
-            month = content.published_at.strftime("%Y-%m") if content.published_at else "undated"
-            day = content.published_at.strftime("%Y%m%d") if content.published_at else "undated"
-            digest = hashlib.sha1(content.url.encode("utf-8")).hexdigest()[:8]
-            relative = Path(_hospital_folder(hospital.hospital_id)) / month / f"{day}_{_slug(content.platform)}_{digest}.md"
+            relative = _script_relative_path(hospital.hospital_id, content)
             path = scripts_dir / relative
-            if should_write:
+            if should_write or not path.is_file():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(_file_content(hospital, content, script), encoding="utf-8")
             desired.add(path.resolve())
@@ -85,5 +106,12 @@ def generate_scripts(
             if not any(folder.iterdir()):
                 folder.rmdir()
     index = {"scripts": entries}
-    (scripts_dir / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    index_content = json.dumps(index, ensure_ascii=False, indent=2) + "\n"
+    index_path = scripts_dir / "index.json"
+    try:
+        current_index = index_path.read_text(encoding="utf-8") if index_path.is_file() else None
+    except (OSError, UnicodeError):
+        current_index = None
+    if current_index != index_content:
+        index_path.write_text(index_content, encoding="utf-8")
     return entries

@@ -409,6 +409,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return message_box.clickedButton() is continue_button
 
     def _run_import(self) -> None:
+        if self._import_thread is not None and self._import_thread.isRunning():
+            return
         source_text = self.source_path_edit.text().strip()
         target_text = self.target_path_edit.text().strip()
         if not source_text or not target_text:
@@ -482,12 +484,10 @@ class MainWindow(QtWidgets.QMainWindow):
         _settings, target_dir, _large_source_files = context
         dashboard_path = Path(path)
         expected = target_dir / "dashboard" / "index.html"
-        try:
-            if dashboard_path.resolve() != expected.resolve():
-                return
-        except OSError:
-            if dashboard_path != expected:
-                return
+        if not self._same_path(dashboard_path, expected):
+            return
+        if not self._same_path(self._current_target_dir(), target_dir):
+            return
         self._set_dashboard_path(dashboard_path, target_dir=target_dir)
         self.status_label.setText("대시보드 준비 완료 · 병원별 AI 조사는 백그라운드에서 계속됩니다.")
 
@@ -540,7 +540,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.status_label.setText(status)
             if result.classified_count > 0:
                 self._record_ai_connection_check(updated, True)
-            self._set_dashboard_path(self.dashboard_path, target_dir=target_dir)
+            if self._same_path(self._current_target_dir(), target_dir):
+                self._set_dashboard_path(self.dashboard_path, target_dir=target_dir)
+            else:
+                self._sync_target_action_buttons(
+                    self._current_target_dir(),
+                    allow_existing_dashboard_html=False,
+                )
             if result.cancelled_stage:
                 stage = {
                     "files": "파일 읽기",
@@ -647,6 +653,17 @@ class MainWindow(QtWidgets.QMainWindow):
         super().closeEvent(event)
 
     @staticmethod
+    def _same_path(first: Path | None, second: Path | None) -> bool:
+        if first is None or second is None:
+            return False
+        try:
+            left = os.path.normcase(str(Path(first).resolve()))
+            right = os.path.normcase(str(Path(second).resolve()))
+            return left == right
+        except OSError:
+            return os.path.normcase(str(Path(first))) == os.path.normcase(str(Path(second)))
+
+    @staticmethod
     def _source_conflicts_with_target(source_dir: Path, target_dir: Path) -> bool:
         source_path = Path(os.path.normcase(str(Path(source_dir).resolve())))
         target_path = Path(os.path.normcase(str(Path(target_dir).resolve())))
@@ -740,9 +757,23 @@ class MainWindow(QtWidgets.QMainWindow):
             self.status_label.setText("대시보드를 열 Target · 결과 저장 폴더를 지정해 주세요.")
             self.open_dashboard_button.setEnabled(False)
             return
+        if (
+            self._import_thread is not None
+            and self._import_thread.isRunning()
+            and self._import_context is not None
+            and self._same_path(target_dir, self._import_context[1])
+        ):
+            expected = target_dir / "dashboard" / "index.html"
+            if (
+                self.dashboard_path is not None
+                and self._same_path(self.dashboard_path, expected)
+                and self.dashboard_path.is_file()
+            ):
+                self.open_path(self.dashboard_path)
+                return
         try:
             dashboard_path, hospital_count = render_dashboard_for_target(target_dir)
-        except OSError:
+        except (OSError, sqlite3.Error):
             self.status_label.setText("대시보드를 준비하지 못했습니다. Target · 결과 저장 폴더와 권한을 확인해 주세요.")
             return
         self.dashboard_path = dashboard_path

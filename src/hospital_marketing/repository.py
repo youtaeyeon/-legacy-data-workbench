@@ -275,7 +275,7 @@ class Repository:
     def connection(self) -> sqlite3.Connection:
         if self._connection is None:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._connection = sqlite3.connect(self.db_path, isolation_level=None)
+            self._connection = sqlite3.connect(self.db_path, isolation_level=None, timeout=30.0)
             self._connection.row_factory = sqlite3.Row
             self._connection.execute("PRAGMA foreign_keys = ON")
         return self._connection
@@ -364,6 +364,7 @@ class Repository:
                 (hospital_id,),
             ),
             ("SELECT 1 FROM channels WHERE hospital_id=? AND source='자동 수집' LIMIT 1", (hospital_id,)),
+            ("SELECT 1 FROM channel_candidates WHERE hospital_id=? LIMIT 1", (hospital_id,)),
         )
         return any(self.connection.execute(sql, params).fetchone() is not None for sql, params in queries)
 
@@ -859,6 +860,12 @@ class Repository:
                 reason,
                 _iso(checked_at or datetime.now(timezone.utc)),
             ),
+        )
+
+    def clear_public_collection_failure(self, hospital_id: str, platform: str = "공개 자료") -> None:
+        self.connection.execute(
+            "DELETE FROM public_collection_status WHERE hospital_id=? AND platform=? AND status='failed'",
+            (hospital_id, platform),
         )
 
     def list_public_collection_status(self, hospital_id: str) -> list[sqlite3.Row]:

@@ -668,10 +668,254 @@ def test_changed_hospital_refreshes_only_its_wiki_and_shared_outputs(tmp_path):
     assert after_wiki["MOCK-001.md"] > before_wiki["MOCK-001.md"]
     assert after_wiki["MOCK-002.md"] == before_wiki["MOCK-002.md"]
     assert after_wiki["MOCK-003.md"] == before_wiki["MOCK-003.md"]
+    changed_wiki_text = (target / "wiki" / "MOCK-001.md").read_text(encoding="utf-8")
+    assert "변경 권역" in changed_wiki_text
+    assert "- 조사 상태: 조사 완료" in changed_wiki_text
     assert "변경 권역" in (target / "dashboard" / "data.js").read_text(encoding="utf-8")
     workbook = load_workbook(result.outputs.excel, read_only=True, data_only=True)
     rows = list(workbook["Hospitals"].iter_rows(values_only=True))
     assert rows[1][2] == "변경 권역"
+
+
+def test_five_hospitals_partial_failure_retries_only_incomplete_without_duplicates(tmp_path):
+    from openpyxl import Workbook
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+    from hospital_marketing.providers import ProviderRequestError
+    from hospital_marketing.repository import Repository
+
+    source = tmp_path / "source"
+    source.mkdir()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Hospitals"
+    sheet.append(("hospital_id", "hospital_name", "region"))
+    for idx in range(1, 6):
+        sheet.append((f"H-00{idx}", f"목업 병원 {idx}", f"권역 {idx}"))
+    workbook.save(source / "five_hospitals.xlsx")
+
+    target = tmp_path / "target"
+    failing = {"H-002": "HTTP 429 rate limit exceeded", "H-004": "일시적 타임아웃"}
+    calls = []
+
+    class PartialFailureProvider(MockProvider):
+        def collect_public_materials(self, hospital):
+            calls.append(hospital.hospital_id)
+            if hospital.hospital_id in failing:
+                reason = failing.pop(hospital.hospital_id)
+                raise ProviderRequestError(reason)
+            return super().collect_public_materials(hospital)
+
+    provider = PartialFailureProvider()
+    workflow = ImportWorkflow(
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+        provider_registry=ProviderRegistry({"mock": lambda **_: provider}),
+    )
+
+    first = workflow.run(source, target, mock_mode=True)
+    assert first.channel_failures == 2
+    assert calls == ["H-001", "H-002", "H-003", "H-004", "H-005"]
+
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    states = {item.hospital_id: item.status for item in saved.list_hospital_investigations()}
+    assert states == {
+        "H-001": "completed",
+        "H-002": "failed",
+        "H-003": "completed",
+        "H-004": "failed",
+        "H-005": "completed",
+    }
+    first_h1_materials = len(saved.list_public_materials("H-001"))
+    first_h1_channels = len(saved.list_channels("H-001"))
+    assert first_h1_materials > 0
+    saved.close()
+
+    calls.clear()
+    second = workflow.run(source, target, mock_mode=True)
+    assert second.channel_failures == 0
+    assert calls == ["H-002", "H-004"]
+
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    assert {item.status for item in saved.list_hospital_investigations()} == {"completed"}
+    assert len(saved.list_public_materials("H-001")) == first_h1_materials
+    assert len(saved.list_channels("H-001")) == first_h1_channels
+    assert not any(
+        row["platform"] == "공개 자료" and row["status"] == "failed"
+        for row in saved.list_public_collection_status("H-002")
+    )
+    saved.close()
+
+
+def test_legacy_db_without_investigation_table_reuses_evidence_and_retries_missing(tmp_path):
+    from openpyxl import Workbook
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+    from hospital_marketing.domain import Channel, Hospital
+    from hospital_marketing.repository import Repository
+
+    source = tmp_path / "source"
+    source.mkdir()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Hospitals"
+    sheet.append(("hospital_id", "hospital_name", "region"))
+    sheet.append(("LEG-DONE", "기존 완료 병원", "서울"))
+    sheet.append(("LEG-FAIL", "기존 실패 병원", "부산"))
+    sheet.append(("LEG-EMPTY", "미수집 병원", "대구"))
+    workbook.save(source / "legacy.xlsx")
+
+    target = tmp_path / "target"
+    legacy_repo = Repository(target / "data" / "app.db")
+    legacy_repo.initialize()
+    legacy_repo.upsert_hospital(Hospital("LEG-DONE", "기존 완료 병원", "서울"))
+    legacy_repo.upsert_hospital(Hospital("LEG-FAIL", "기존 실패 병원", "부산"))
+    legacy_repo.upsert_hospital(Hospital("LEG-EMPTY", "미수집 병원", "대구"))
+    legacy_repo.add_auto_channel(Channel("LEG-DONE", "홈페이지", "기존 자동 채널", "https://legacy-done.example.test"))
+    legacy_repo.save_public_collection_status("LEG-FAIL", "공개 자료", "failed", "이전 오류")
+    legacy_repo.connection.execute("DROP TABLE hospital_investigations")
+    legacy_repo.close()
+
+    calls = []
+
+    class TrackingProvider(MockProvider):
+        def collect_public_materials(self, hospital):
+            calls.append(hospital.hospital_id)
+            return super().collect_public_materials(hospital)
+
+    workflow = ImportWorkflow(
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+        provider_registry=ProviderRegistry({"mock": lambda **_: TrackingProvider()}),
+    )
+    result = workflow.run(source, target, mock_mode=True)
+
+    assert result.channel_failures == 0
+    assert calls == ["LEG-FAIL", "LEG-EMPTY"]
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    assert {item.status for item in saved.list_hospital_investigations()} == {"completed"}
+    assert [c.url for c in saved.list_channels("LEG-DONE")] == ["https://legacy-done.example.test"]
+    saved.close()
+
+
+def test_cancelled_batch_preserves_completed_and_resumes_remaining(tmp_path):
+    from threading import Event
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+    from hospital_marketing.repository import Repository
+
+    fixtures = tmp_path / "fixtures"
+    build_fixtures(fixtures)
+    target = tmp_path / "target"
+    cancel = Event()
+    calls = []
+
+    class CancellingProvider(MockProvider):
+        def collect_public_materials(self, hospital):
+            calls.append(hospital.hospital_id)
+            response = super().collect_public_materials(hospital)
+            if hospital.hospital_id == "MOCK-001":
+                cancel.set()
+            return response
+
+    workflow = ImportWorkflow(
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+        provider_registry=ProviderRegistry({"mock": lambda **_: CancellingProvider()}),
+    )
+    first = workflow.run(fixtures / "initial", target, mock_mode=True, cancel_event=cancel)
+    assert first.channel_collection_cancelled is True
+    assert first.channel_failures == 0
+    assert calls == ["MOCK-001"]
+    assert (target / "dashboard" / "index.html").is_file()
+
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    first_states = {item.hospital_id: item.status for item in saved.list_hospital_investigations()}
+    assert first_states == {"MOCK-001": "completed", "MOCK-002": "pending", "MOCK-003": "pending"}
+    saved.close()
+
+    calls.clear()
+    second = workflow.run(fixtures / "initial", target, mock_mode=True)
+    assert second.channel_collection_cancelled is False
+    assert calls == ["MOCK-002", "MOCK-003"]
+    saved = Repository(target / "data" / "app.db")
+    saved.initialize()
+    assert {item.status for item in saved.list_hospital_investigations()} == {"completed"}
+    saved.close()
+
+
+def test_unchanged_batch_avoids_ai_and_recovers_missing_shared_outputs_and_logs_safe_timings(tmp_path):
+    import logging
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+
+    fixtures = tmp_path / "fixtures"
+    build_fixtures(fixtures)
+    target = tmp_path / "target"
+    ai_calls = []
+
+    class SpyProvider(MockProvider):
+        def convert_document_to_markdown(self, source_name, text):
+            ai_calls.append(("convert", source_name))
+            return super().convert_document_to_markdown(source_name, text)
+
+        def collect_public_materials(self, hospital):
+            ai_calls.append(("collect", hospital.hospital_id))
+            return super().collect_public_materials(hospital)
+
+        def summarize_hospital(self, hospital):
+            ai_calls.append(("summarize_hospital", hospital.hospital_id))
+            return super().summarize_hospital(hospital)
+
+        def summarize_script(self, script_text):
+            ai_calls.append(("summarize_script", len(script_text)))
+            return super().summarize_script(script_text)
+
+    provider = SpyProvider()
+    workflow = ImportWorkflow(
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+        provider_registry=ProviderRegistry({"mock": lambda **_: provider}),
+    )
+    workflow.run(fixtures / "initial", target, mock_mode=True)
+    excel_mtime = (target / "exports" / "marketing.xlsx").stat().st_mtime_ns
+    wiki_mtimes = {path.name: path.stat().st_mtime_ns for path in (target / "wiki").glob("MOCK-*.md")}
+    ai_calls.clear()
+    time.sleep(0.02)
+
+    messages: list[str] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record):
+            messages.append(record.getMessage())
+
+    workflow_logger = logging.getLogger("hospital_marketing.workflow")
+    handler = _ListHandler(logging.INFO)
+    previous_level = workflow_logger.level
+    workflow_logger.addHandler(handler)
+    workflow_logger.setLevel(logging.INFO)
+    try:
+        unchanged = workflow.run(fixtures / "initial", target, mock_mode=True)
+    finally:
+        workflow_logger.removeHandler(handler)
+        workflow_logger.setLevel(previous_level)
+
+    assert ai_calls == []
+    assert unchanged.outputs.markdown_files == []
+    assert (target / "exports" / "marketing.xlsx").stat().st_mtime_ns == excel_mtime
+    assert {path.name: path.stat().st_mtime_ns for path in (target / "wiki").glob("MOCK-*.md")} == wiki_mtimes
+    assert any("일괄 조사 단계 소요 시간(초)" in message for message in messages)
+    assert all("MOCK-001" not in message for message in messages)
+
+    (target / "exports" / "marketing.xlsx").unlink()
+    (target / "dashboard" / "data.js").unlink()
+    time.sleep(0.02)
+    recovered = workflow.run(fixtures / "initial", target, mock_mode=True)
+    assert ai_calls == []
+    assert recovered.outputs.markdown_files == []
+    assert (target / "exports" / "marketing.xlsx").is_file()
+    assert (target / "dashboard" / "data.js").is_file()
+    assert {path.name: path.stat().st_mtime_ns for path in (target / "wiki").glob("MOCK-*.md")} == wiki_mtimes
 
 
 def test_import_folder_reports_each_file_progress(tmp_path):

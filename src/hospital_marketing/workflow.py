@@ -20,6 +20,7 @@ from .providers import ProviderRequestError, sanitize_provider_error_message
 from .importer import ImportService
 from .outputs.dashboard import refresh_dashboard
 from .outputs.generate import OutputManifest, generate_outputs
+from .outputs.scripts import missing_script_hospital_ids
 from .public_content import (
     ANALYSIS_ACCESS_RESTRICTED,
     ANALYSIS_COMPLETED,
@@ -131,14 +132,17 @@ class ImportWorkflow:
         repository = self.repository_factory(target_dir / "data" / "app.db")
         repository.initialize()
         report = None
+        dashboard_dirty = True
 
         def refresh_current_dashboard() -> None:
+            nonlocal dashboard_dirty
             try:
                 refresh_dashboard(
                     repository,
                     target_dir,
                     import_report=report,
                 )
+                dashboard_dirty = False
             except OSError:
                 if on_progress:
                     on_progress(WorkflowProgress("outputs", 0, 1, "대시보드 갱신에 실패했습니다.", last_percent))
@@ -229,7 +233,10 @@ class ImportWorkflow:
                         if (hospital := repository.get_hospital(hospital_id)) is not None
                     ]
                     service = ChannelDiscoveryService(repository)
+                    started_hospital_ids: set[str] = set()
                     for index, hospital in enumerate(target_hospitals, 1):
+                        if hospital.hospital_id in started_hospital_ids:
+                            continue
                         state, state_changed = repository.ensure_hospital_investigation(hospital.hospital_id)
                         if state_changed:
                             changed_hospital_ids.add(hospital.hospital_id)
@@ -239,6 +246,7 @@ class ImportWorkflow:
                             collection_cancelled = True
                             cancelled_stage = cancelled_stage or "channels"
                             break
+                        started_hospital_ids.add(hospital.hospital_id)
                         report_progress(
                             "channels",
                             index,
@@ -247,6 +255,7 @@ class ImportWorkflow:
                         )
                         repository.begin_hospital_investigation(hospital.hospital_id)
                         changed_hospital_ids.add(hospital.hospital_id)
+                        dashboard_dirty = True
                         refresh_current_dashboard()
                         try:
                             raw_response = discover(hospital)
@@ -337,27 +346,30 @@ class ImportWorkflow:
                                         analysis_error=str(exc)[:300] or "영상 분석에 실패했습니다.",
                                     ))
                                     video_analysis_failures += 1
+                            repository.clear_public_collection_failure(hospital.hospital_id)
                             repository.complete_hospital_investigation(hospital.hospital_id)
                             changed_hospital_ids.add(hospital.hospital_id)
+                            dashboard_dirty = True
                         except (ProviderRequestError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
-                            channel_failures += 1
-                            failure_details.append({"hospital_id": hospital.hospital_id,
-                                                    "reason": type(exc).__name__})
-                            reason = sanitize_provider_error_message(str(exc))[:300]
-                            repository.save_public_collection_status(
-                                hospital.hospital_id,
-                                "공개 자료",
-                                COLLECTION_FAILED,
-                                reason,
-                                datetime.now(timezone.utc),
-                            )
                             if cancel_event is not None and cancel_event.is_set():
                                 collection_cancelled = True
                                 cancelled_stage = cancelled_stage or "channels"
                                 repository.cancel_hospital_investigation(hospital.hospital_id)
                             else:
+                                channel_failures += 1
+                                failure_details.append({"hospital_id": hospital.hospital_id,
+                                                        "reason": type(exc).__name__})
+                                reason = sanitize_provider_error_message(str(exc))[:300]
+                                repository.save_public_collection_status(
+                                    hospital.hospital_id,
+                                    "공개 자료",
+                                    COLLECTION_FAILED,
+                                    reason,
+                                    datetime.now(timezone.utc),
+                                )
                                 repository.fail_hospital_investigation(hospital.hospital_id, reason)
                             changed_hospital_ids.add(hospital.hospital_id)
+                            dashboard_dirty = True
                         finally:
                             refresh_current_dashboard()
             stage_durations["ai_collection"] = round(time.perf_counter() - collection_started, 4)
@@ -376,7 +388,6 @@ class ImportWorkflow:
                 # keyword registration and AI classification are intentionally no longer
                 # part of the default workflow.
                 report_progress("classification", 1, 1, "콘텐츠 현황을 제품명 없이 보존합니다.")
-            refresh_current_dashboard()
 
             for script in repository.list_scripts():
                 if cancel_event is not None and cancel_event.is_set():
@@ -385,6 +396,7 @@ class ImportWorkflow:
                 if script.script_text and not script.summary:
                     summary = provider.summarize_script(script.script_text)
                     repository.upsert_script(replace(script, summary=summary))
+                    dashboard_dirty = True
                     for hospital in repository.list_hospitals():
                         if any(item.url == script.content_url for item in repository.list_contents(hospital.hospital_id)):
                             changed_hospital_ids.add(hospital.hospital_id)
@@ -413,11 +425,19 @@ class ImportWorkflow:
             for hospital in output_hospitals:
                 if not (target_dir / "wiki" / f"{hospital.hospital_id}.md").is_file():
                     changed_hospital_ids.add(hospital.hospital_id)
+            changed_hospital_ids.update(missing_script_hospital_ids(repository, target_dir))
             dashboard_path = target_dir / "dashboard" / "index.html"
+            dashboard_data_path = target_dir / "dashboard" / "data.js"
             excel_path = target_dir / "exports" / "marketing.xlsx"
-            refresh_shared = bool(changed_hospital_ids) or not dashboard_path.is_file() or not excel_path.is_file()
+            needs_scripts_index = bool(repository.list_scripts()) and not (target_dir / "scripts" / "index.json").is_file()
+            refresh_shared = (
+                bool(changed_hospital_ids)
+                or not dashboard_path.is_file()
+                or not dashboard_data_path.is_file()
+                or not excel_path.is_file()
+            )
             output_started = time.perf_counter()
-            if changed_hospital_ids or refresh_shared:
+            if changed_hospital_ids or refresh_shared or needs_scripts_index:
                 outputs = generate_outputs(
                     repository,
                     target_dir,
@@ -430,6 +450,8 @@ class ImportWorkflow:
                     refresh_shared=refresh_shared,
                     refresh_summary_ids=report.hospital_fields_changed_ids,
                 )
+                if refresh_shared:
+                    dashboard_dirty = False
             else:
                 outputs = OutputManifest([], dashboard_path, excel_path)
             stage_durations["output_refresh"] = round(time.perf_counter() - output_started, 4)
@@ -437,7 +459,7 @@ class ImportWorkflow:
                 "outputs",
                 max(len(output_hospitals), 1),
                 max(len(output_hospitals), 1),
-                "변경된 산출물 생성 완료" if changed_hospital_ids or refresh_shared else "변경된 산출물이 없어 기존 파일을 유지합니다.",
+                "변경된 산출물 생성 완료" if changed_hospital_ids or refresh_shared or needs_scripts_index else "변경된 산출물이 없어 기존 파일을 유지합니다.",
             )
             result = WorkflowResult(
                 report=report,
@@ -464,7 +486,8 @@ class ImportWorkflow:
             self._write_import_report(report, target_dir, result)
             return result
         finally:
-            refresh_current_dashboard()
+            if dashboard_dirty:
+                refresh_current_dashboard()
             repository.close()
 
     @staticmethod

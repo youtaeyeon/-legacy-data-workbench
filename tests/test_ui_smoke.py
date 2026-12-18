@@ -186,6 +186,101 @@ def test_main_window_enables_dashboard_while_workflow_is_still_running(tmp_path)
     window.close()
 
 
+def test_main_window_opens_dashboard_before_slow_ai_completes_and_guards_other_target(tmp_path):
+    import json
+    from scripts.create_mock_workbooks import build_fixtures
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+
+    _app()
+    fixtures = tmp_path / "fixtures"
+    build_fixtures(fixtures)
+    target = tmp_path / "target-a"
+    other_target = tmp_path / "target-b"
+    ai_entered = Event()
+    ai_release = Event()
+
+    class BlockingAIProvider(MockProvider):
+        def collect_public_materials(self, hospital):
+            ai_entered.set()
+            assert ai_release.wait(5)
+            return super().collect_public_materials(hospital)
+
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(provider_id="local-cli", model_id="claude", mock_mode=False))
+    workflow = ImportWorkflow(
+        settings_store=settings_store,
+        provider_registry=ProviderRegistry({"local-cli": lambda **_: BlockingAIProvider()}),
+    )
+    opened = []
+    window = MainWindow(settings_store, workflow, open_path=opened.append)
+    window.source_path_edit.setText(str(fixtures / "initial"))
+    window.target_path_edit.setText(str(target))
+
+    window.run_button.click()
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not window.open_dashboard_button.isEnabled():
+            _app().processEvents()
+            time.sleep(0.01)
+        assert window.open_dashboard_button.isEnabled()
+        assert ai_entered.wait(2)
+        assert not ai_release.is_set()
+
+        window.open_dashboard_button.click()
+        assert opened == [target / "dashboard" / "index.html"]
+        data_js = (target / "dashboard" / "data.js").read_text(encoding="utf-8")
+        payload = json.loads(data_js.split("=", 1)[1].strip().removesuffix(";"))
+        assert {item["hospital_id"] for item in payload["hospitals"]} == {"MOCK-001", "MOCK-002", "MOCK-003"}
+
+        # A dashboard-ready callback for another target must be ignored.
+        window._on_dashboard_ready(other_target / "dashboard" / "index.html")
+        assert window.dashboard_path == target / "dashboard" / "index.html"
+    finally:
+        ai_release.set()
+        _wait_for_import(window)
+
+    final_data_js = (target / "dashboard" / "data.js").read_text(encoding="utf-8")
+    final_payload = json.loads(final_data_js.split("=", 1)[1].strip().removesuffix(";"))
+    assert {item["investigation_status"] for item in final_payload["hospitals"]} == {"completed"}
+    window.close()
+
+
+def test_main_window_keeps_dashboard_accessible_after_ai_rate_limit_error(tmp_path):
+    from scripts.create_mock_workbooks import build_fixtures
+    from hospital_marketing.ai.mock import MockProvider
+    from hospital_marketing.ai.registry import ProviderRegistry
+
+    _app()
+    fixtures = tmp_path / "fixtures"
+    build_fixtures(fixtures)
+    target = tmp_path / "target"
+
+    class RateLimitedSummaryProvider(MockProvider):
+        def summarize_hospital(self, hospital):
+            raise ProviderRequestError("HTTP 429 quota exceeded")
+
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(provider_id="local-cli", model_id="claude", mock_mode=False))
+    workflow = ImportWorkflow(
+        settings_store=settings_store,
+        provider_registry=ProviderRegistry({"local-cli": lambda **_: RateLimitedSummaryProvider()}),
+    )
+    opened = []
+    window = MainWindow(settings_store, workflow, open_path=opened.append)
+    window.source_path_edit.setText(str(fixtures / "initial"))
+    window.target_path_edit.setText(str(target))
+
+    window.run_button.click()
+    _wait_for_import(window)
+
+    assert "AI 처리 실패" in window.status_label.text()
+    assert window.open_dashboard_button.isEnabled()
+    window.open_dashboard_button.click()
+    assert opened == [target / "dashboard" / "index.html"]
+    window.close()
+
+
 def test_main_window_no_longer_shows_channel_candidate_button(tmp_path):
     _app()
     window = MainWindow(SettingsStore(tmp_path / "settings.json"), FakeWorkflow(tmp_path / "dashboard.html"))

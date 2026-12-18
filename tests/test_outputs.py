@@ -392,8 +392,91 @@ def test_dashboard_exposes_background_investigation_state(tmp_path):
     assert hospital["investigation_status"] == "pending"
     html = dashboard.read_text(encoding="utf-8")
     assert "investigationStatusLabel" in html
-    assert "investigationStatusLabel(h.investigation_status)" in html
+    assert "'검토 상태','채널 수','콘텐츠 수','조사 상태'" in html
+    assert "el('span',`tag ${investigationTagClass(h.investigation_status)}`.trim(),investigationStatusLabel(h.investigation_status)));row.addEventListener" in html
+    assert "el('span',`tag ${investigationTagClass(h.investigation_status)}`.trim(),investigationStatusLabel(h.investigation_status)));const fields=" in html
+    assert "조사 상태 · ${investigationStatusLabel(h.investigation_status)}" in html
     repository.close()
+
+
+def test_dashboard_renders_investigation_status_in_list_and_detail(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.setenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox")
+    pytest.importorskip("PySide6.QtWebEngineCore")
+    from PySide6 import QtCore, QtWidgets
+    from PySide6.QtWebEngineCore import QWebEnginePage
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    repository = _repository(tmp_path)
+    repository.upsert_hospital(Hospital("MOCK-002", "목업 실패 병원", "가상권역 B"))
+    repository.begin_hospital_investigation("MOCK-001")
+    repository.complete_hospital_investigation("MOCK-001")
+    repository.begin_hospital_investigation("MOCK-002")
+    repository.fail_hospital_investigation("MOCK-002", "HTTP 429 한도 초과")
+    dashboard = render_dashboard(repository, tmp_path / "dashboard" / "index.html")
+
+    page = QWebEnginePage()
+    try:
+        _load_dashboard_in_browser(app, page, dashboard)
+        _run_dashboard_javascript(app, page, "document.startViewTransition = undefined; true")
+        _run_dashboard_javascript(
+            app,
+            page,
+            "document.querySelector('[data-view=\"hospitals\"]').click(); true",
+        )
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(
+                app, page, "document.querySelectorAll('#hospitals .hospital-row:not(.hospital-head)').length"
+            ) == 2,
+        )
+        table_state = json.loads(
+            _run_dashboard_javascript(
+                app,
+                page,
+                """
+                JSON.stringify({
+                    headers: [...document.querySelector('#hospitals .hospital-head').children].map(el => el.textContent),
+                    rows: [...document.querySelectorAll('#hospitals .hospital-row:not(.hospital-head)')]
+                        .map(row => [...row.children].map(el => el.textContent)),
+                })
+                """,
+            )
+        )
+        assert table_state["headers"][-1] == "조사 상태"
+        assert table_state["rows"][0][-1] == "조사 완료"
+        assert table_state["rows"][1][-1] == "조사 실패"
+
+        _run_dashboard_javascript(
+            app,
+            page,
+            "document.querySelectorAll('#hospitals .hospital-row:not(.hospital-head)')[1].click(); true",
+        )
+        _wait_for_dashboard_condition(
+            app,
+            lambda: _run_dashboard_javascript(app, page, "document.getElementById('detail-name').textContent") == "목업 실패 병원",
+        )
+        detail_state = json.loads(
+            _run_dashboard_javascript(
+                app,
+                page,
+                """
+                JSON.stringify({
+                    tags: [...document.getElementById('detail-tags').children].map(el => el.textContent),
+                    timeline: [...document.getElementById('timeline').children].map(el => el.textContent),
+                })
+                """,
+            )
+        )
+        assert "조사 실패" in detail_state["tags"]
+        assert any("조사 실패" in line and "HTTP 429 한도 초과" in line for line in detail_state["timeline"])
+    finally:
+        page.deleteLater()
+        app.processEvents()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        del page
+        repository.close()
 
 
 def test_dashboard_data_version_changes_only_when_payload_changes(tmp_path):
